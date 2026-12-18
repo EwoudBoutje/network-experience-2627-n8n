@@ -1,0 +1,30 @@
+{
+  "debian-13": {
+    "naam": "Debian 13 (server, zonder desktop)",
+    "installer": "debian",
+    "urls": [
+      "https://cdimage.debian.org/debian-cd/13.8.0/amd64/iso-cd/debian-13.8.0-amd64-netinst.iso",
+      "https://cdimage.debian.org/cdimage/archive/13.8.0/amd64/iso-cd/debian-13.8.0-amd64-netinst.iso"
+    ],
+    "sha256": "3770c7a54890f7574a68a8b402e553806a81d6bccfb379554caad3a9a857931e",
+    "grootte_mb": 795,
+    "min_memory_mb": 1024,
+    "min_disk_gb": 8,
+    "desktop": false,
+    "max_minuten": 60
+  },
+  "linuxmint-22.3": {
+    "naam": "Linux Mint 22.3 Cinnamon (desktop)",
+    "installer": "mint",
+    "urls": [
+      "https://mirrors.edge.kernel.org/linuxmint/stable/22.3/linuxmint-22.3-cinnamon-64bit.iso",
+      "https://pub.linuxmint.io/stable/22.3/linuxmint-22.3-cinnamon-64bit.iso"
+    ],
+    "sha256": "a081ab202cfda17f6924128dbd2de8b63518ac0531bcfe3f1a1b88097c459bd4",
+    "grootte_mb": 3092,
+    "min_memory_mb": 2048,
+    "min_disk_gb": 20,
+    "desktop": true,
+    "max_minuten": 120
+  }
+}

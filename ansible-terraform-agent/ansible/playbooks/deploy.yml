@@ -4,7 +4,7 @@
 #   -e @/tmp/infra-agent/<deployment_id>.json
 # Die JSON bevat één variabele "deploy" (opgehaald bij infra-tf en gevalideerd):
 #   deployment_id, naam, correlation_id,
-#   vms: [{key, name, vmid, node, roles: [..], role_vars: {rol: {..}},
+#   vms: [{key, name, vmid, node, desktop, roles: [..], role_vars: {rol: {..}},
 #          users: [{name, ssh_public_key, sudo}]}]
 
 - name: VM's ontdekken via proxmox-mcp
@@ -64,6 +64,7 @@
         deploy_roles: "{{ item.item.roles | default([]) }}"
         deploy_role_vars: "{{ item.item.role_vars | default({}) }}"
         deploy_users: "{{ item.item.users | default([]) }}"
+        deploy_desktop: "{{ item.item.desktop | default(false) }}"
       loop: "{{ vm_ips.results }}"
       loop_control:
         label: "{{ item.item.name }}"
@@ -90,6 +91,10 @@
   hosts: deployment_vms
   gather_facts: false
   become: true
+  module_defaults:
+    ansible.builtin.apt:
+      # Net na de installatie kan het systeem zelf nog updates ophalen.
+      lock_timeout: 900
   vars:
     ansible_user: infraadmin
     ansible_ssh_private_key_file: /run/secrets/vm_ssh_key
@@ -102,12 +107,31 @@
       ansible.builtin.wait_for_connection:
         timeout: 600
 
+    - name: Nakijken of de VM cloud-init gebruikt (template) of niet (ISO)
+      ansible.builtin.stat:
+        path: /usr/bin/cloud-init
+      register: cloud_init_bestand
+
     - name: Wachten tot cloud-init klaar is
       ansible.builtin.command: cloud-init status --wait
+      when: cloud_init_bestand.stat.exists
       register: cloud_init
       changed_when: false
       # rc 2 = klaar met waarschuwingen (recoverable)
       failed_when: cloud_init.rc not in [0, 2]
+
+    # Een ISO geeft elke VM dezelfde hostnaam; cloud-init zette de juiste al.
+    - name: Hostnaam instellen
+      ansible.builtin.hostname:
+        name: "{{ inventory_hostname }}"
+      when: not cloud_init_bestand.stat.exists
+
+    - name: Hostnaam in /etc/hosts zetten
+      ansible.builtin.lineinfile:
+        path: /etc/hosts
+        regexp: '^127\.0\.1\.1\s'
+        line: "127.0.1.1\t{{ inventory_hostname }}"
+      when: not cloud_init_bestand.stat.exists
 
     - name: Facts verzamelen
       ansible.builtin.setup:

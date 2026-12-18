@@ -1,0 +1,35 @@
+name: n8n-snelstart
+
+# n8n voor de testopstelling, met SQLite. Wordt gestart door vm.sh, dat ook .env maakt.
+
+services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:${N8N_VERSION:-2.43.6}
+    restart: unless-stopped
+    ports:
+      - "5678:5678"
+    environment:
+      TZ: Europe/Brussels
+      GENERIC_TIMEZONE: Europe/Brussels
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?Voer eerst vm.sh uit}
+      # Het adres dat je in de browser gebruikt; de chat stuurt daar zijn berichten naartoe.
+      # Wijkt dat af van het IP van de VM (poortdoorschakeling), zet dan N8N_URL in .env.
+      N8N_EDITOR_BASE_URL: ${N8N_URL:-http://${VM_IP:?Voer eerst vm.sh uit}:5678}
+      N8N_WEBHOOK_URL: ${N8N_URL:-http://${VM_IP}:5678}/
+      # Alleen voor een vertrouwd testnetwerk: de editor loopt via HTTP.
+      N8N_SECURE_COOKIE: "false"
+    volumes:
+      - n8n_data:/home/node/.n8n
+    networks:
+      - default
+      - proxmox-tools
+      - infra-tools
+
+volumes:
+  n8n_data:
+
+networks:
+  proxmox-tools:
+    external: true
+  infra-tools:
+    external: true

@@ -38,7 +38,7 @@ JOBS, LOGS = DATA / "jobs", DATA / "logs"
 RUN_DIR = Path("/tmp/infra-agent")
 SECRETS = Path(os.environ.get("SECRETS_DIR", "/run/secrets"))
 INFRA_TF_URL = os.environ.get("INFRA_TF_URL", "")
-WAIT_FOR_APPLY = 45 * 60
+WAIT_FOR_APPLY = 4 * 3600    # een besturingssysteem downloaden en installeren kan lang duren
 PLAYBOOK_TIMEOUT = 3600
 
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{2,38}[a-z0-9]$")
@@ -148,7 +148,7 @@ def build_payload(dep: dict) -> dict:
                 raise JobError(f"{key}: ongeldige gebruiker")
             users.append({"name": u["name"], "ssh_public_key": u["ssh_public_key"], "sudo": u["sudo"]})
         vms.append({"key": key, "name": vm["name"], "vmid": vmid, "node": node,
-                    "roles": roles, "role_vars": role_vars, "users": users})
+                    "roles": roles, "role_vars": role_vars, "users": users, "desktop": vm.get("desktop") is True})
     if not 1 <= len(vms) <= 50:
         raise JobError("deployment bevat geen (of te veel) VM's")
     return {"deployment_id": dep_id, "naam": naam, "vms": vms}
@@ -197,7 +197,11 @@ def _run_job(dep_id: str) -> None:
             if status != "applying":
                 raise JobError(f"deployment heeft status '{status}'; alleen 'applied' (of 'applying') kan geconfigureerd worden")
             if time.time() > deadline:
-                raise JobError("time-out: de VM's zijn na 45 minuten nog niet klaar")
+                raise JobError("time-out: de VM's zijn na 4 uur nog niet klaar")
+            fase = f"wachten op VM's: {dep['fase']}" if dep.get("fase") else "wachten op VM's"
+            if job["fase"] != fase:
+                job["fase"] = fase
+                save_job(job)
             time.sleep(20)
 
         payload = build_payload(dep)

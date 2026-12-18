@@ -40,3 +40,27 @@
   loop: "{{ deploy_users | rejectattr('sudo') | list }}"
   loop_control:
     label: "{{ item.name }}"
+
+# Op een VM met desktop is een wachtwoord nodig om aan te melden op het scherm (console in Proxmox).
+# Het wordt op de VM gemaakt en staat alleen in de map van de gebruiker zelf: niet in de chat of in logs.
+# Aanmelden via SSH blijft alleen met de sleutel kunnen.
+- name: Eerste wachtwoord voor de desktop maken
+  ansible.builtin.shell: |
+    set -eu
+    case "$(getent shadow "$GEBRUIKER" | cut -d: -f2)" in
+      '*'|'!'*|'') ;;
+      *) exit 0 ;;
+    esac
+    ww="$(tr -dc 'a-km-zA-HJ-NP-Z2-9' < /dev/urandom | head -c 14 || true)"
+    printf '%s\n' "Wachtwoord voor het aanmeldscherm: $ww" "Wijzigen: open een terminal en typ passwd" \
+      | HOME="$(getent passwd "$GEBRUIKER" | cut -d: -f6)" runuser -u "$GEBRUIKER" -- sh -c 'umask 077; cd && rm -f WACHTWOORD.txt && cat > WACHTWOORD.txt'
+    printf '%s:%s\n' "$GEBRUIKER" "$ww" | chpasswd
+    echo nieuw
+  environment:
+    GEBRUIKER: "{{ item.name }}"
+  register: desktop_wachtwoord
+  changed_when: "'nieuw' in desktop_wachtwoord.stdout"
+  loop: "{{ deploy_users }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: deploy_desktop | default(false) | bool

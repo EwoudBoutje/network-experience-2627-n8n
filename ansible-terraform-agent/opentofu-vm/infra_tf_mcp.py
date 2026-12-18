@@ -5,6 +5,9 @@ lokale OpenTofu CLI (tofu). Impactvolle stappen vereisen een goedkeuringscode di
 wordt teruggegeven: ze wordt per e-mail naar de goedkeurders gestuurd (APPROVAL_MODE=email)
 of is een vast beheerderstoken (APPROVAL_MODE=token).
 
+Een VM wordt geïnstalleerd vanaf een ISO uit de catalogus (infra_iso.py downloadt en bereidt die voor)
+of gekloond van een template.
+
 Per deployment: /var/lib/infra-agent/deployments/<id>/ met meta.json (spec, status,
 historiek), een kopie van de OpenTofu-module, deployment.auto.tfvars.json en terraform.tfstate.
 
@@ -34,11 +37,15 @@ import anyio
 from fastmcp import FastMCP
 from fastmcp.server.auth.providers.jwt import StaticTokenVerifier
 
+import infra_iso
+from infra_iso import IsoError
+
 # ------------------------------------------------------------------ config --
 E = os.environ
 ROOT = Path(E.get("INFRA_AGENT_ROOT", "/var/lib/infra-agent"))
 CONF = Path(E.get("INFRA_AGENT_CONF", "/etc/infra-agent"))
 MODULE_DIR = Path(E.get("INFRA_AGENT_MODULE", "/opt/infra-agent/module"))
+ISO_DIR = Path(E.get("INFRA_AGENT_ISO", "/opt/infra-agent/iso"))
 LOG_DIR = Path(E.get("INFRA_AGENT_LOGS", "/var/log/infra-agent"))
 DEPLOY_DIR, ARCHIVE_DIR, PLUGIN_CACHE = ROOT / "deployments", ROOT / "archive", ROOT / "plugin-cache"
 
@@ -53,8 +60,16 @@ def _int(name: str, default: int) -> int:
 
 ALLOWED_NODES = _list("ALLOWED_NODES", "pve1")
 ALLOWED_STORAGES = _list("ALLOWED_STORAGES", "local-lvm")
-TEMPLATES = {int(k): v for k, v in (p.split("=", 1) for p in E.get("TEMPLATES", "9000=Debian 13 cloud-init").split(";") if "=" in p)}
+# Besturingssystemen die vanaf een ISO geïnstalleerd worden. Zonder ISO_STORAGE staat dit uit.
+ISO_STORAGE = E.get("ISO_STORAGE", "").strip()
+_catalog = infra_iso.load_catalog(ISO_DIR / "images.json") if ISO_STORAGE else {}
+if set(_list("IMAGES")) - set(_catalog) and ISO_STORAGE:
+    raise SystemExit(f"IMAGES bevat namen die niet in images.json staan: {sorted(set(_list('IMAGES')) - set(_catalog))}")
+IMAGES = {k: _catalog[k] for k in _list("IMAGES")} if ISO_STORAGE else {}
+TEMPLATES = {int(k): v for k, v in (p.split("=", 1) for p in E.get("TEMPLATES", "").split(";") if "=" in p)}
 BRIDGE = E.get("BRIDGE", "vmbr1")
+# Bestaande pool waarin alle VM's komen; het Proxmox-token heeft alleen daarbinnen rechten.
+POOL = E.get("POOL", "").strip() or "infra-agent"
 VLAN = int(E["VLAN"]) if E.get("VLAN", "").strip() else None
 ROLES = json.loads(E.get("ROLES_JSON", '{"webserver": {"install_php": "bool"}, "docker": {}}'))
 LIMITS = {
@@ -203,6 +218,21 @@ def summarize_plan(dep_id: str, plan_file: str) -> dict:
     return {"counts": counts, "vm_changes": vm_changes}
 
 
+def admin_key() -> str:
+    return (CONF / "admin_ssh_public_key").read_text(encoding="utf-8").strip()
+
+
+def iso_volid(image: str) -> str:
+    return f"{ISO_STORAGE}:iso/{infra_iso.iso_name(image, IMAGES[image], ISO_DIR, admin_key())}"
+
+
+def os_naam(x: dict) -> str:
+    """Besturingssysteem van een groep of VM, zoals de gebruiker het ziet."""
+    if x.get("image"):
+        return IMAGES.get(x["image"], {}).get("naam", x["image"])
+    return f"template {x.get('template_vmid')}"
+
+
 # ------------------------------------------------------------- validatie ---
 def slug(text: str) -> str:
     import unicodedata
@@ -295,20 +325,28 @@ def build_meta(spec: dict, old: dict | None) -> dict:
                  and isinstance(v, str) and v.strip().isdigit() else v) for k, v in g.items()}
         prefix = str(g.get("prefix", ""))
         count = len(clean_users) if mode == "per_vm" else g.get("count")
-        tpl = g.get("template_vmid")
+        image, tpl = g.get("image") or None, g.get("template_vmid") or None
         if not PREFIX_RE.fullmatch(prefix) or prefix in prefixes:
             errors.append(f"Groep '{prefix}': prefix moet uniek zijn, ^[a-z][a-z0-9]{{0,11}}$.")
         prefixes.add(prefix)
         if not isinstance(count, int) or count < 1:
             errors.append(f"Groep '{prefix}': count moet minstens 1 zijn.")
             count = 0
-        if tpl not in TEMPLATES:
-            errors.append(f"Groep '{prefix}': template {tpl} niet toegestaan ({', '.join(map(str, TEMPLATES))}).")
+        if (image is None) == (tpl is None):
+            errors.append(f"Groep '{prefix}': kies image ({', '.join(IMAGES) or 'geen beschikbaar'}) "
+                          f"of template_vmid ({', '.join(map(str, TEMPLATES)) or 'geen beschikbaar'}), niet allebei.")
+        elif image and image not in IMAGES:
+            errors.append(f"Groep '{prefix}': image '{image}' niet toegestaan ({', '.join(IMAGES) or 'geen beschikbaar'}).")
+        elif tpl and tpl not in TEMPLATES:
+            errors.append(f"Groep '{prefix}': template {tpl} niet toegestaan ({', '.join(map(str, TEMPLATES)) or 'geen beschikbaar'}).")
         for field in ("cpu", "memory_mb", "disk_gb"):
             lo, hi = LIMITS[field]
             v = g.get(field)
             if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
                 errors.append(f"Groep '{prefix}': {field} moet tussen {lo} en {hi} liggen.")
+            elif image in IMAGES and v < IMAGES[image].get(f"min_{field}", 0):
+                errors.append(f"Groep '{prefix}': {IMAGES[image]['naam']} heeft minstens {IMAGES[image][f'min_{field}']} nodig voor {field}"
+                              + (f", maar de limiet is {hi}." if IMAGES[image][f"min_{field}"] > hi else "."))
         roles = g.get("roles") or []
         if not isinstance(roles, list) or len(set(roles)) != len(roles) or any(r not in ROLES for r in roles):
             errors.append(f"Groep '{prefix}': rollen moeten uniek zijn en uit {sorted(ROLES)} komen.")
@@ -328,7 +366,7 @@ def build_meta(spec: dict, old: dict | None) -> dict:
                     errors.append(f"Groep '{prefix}': rolvariabele {role}.{k} niet toegestaan of verkeerd type.")
                 else:
                     clean_rv.setdefault(role, {})[k] = v
-        clean_groups.append({"prefix": prefix, "count": count, "template_vmid": tpl, "cpu": g.get("cpu"),
+        clean_groups.append({"prefix": prefix, "count": count, "image": image, "template_vmid": tpl, "cpu": g.get("cpu"),
                              "memory_mb": g.get("memory_mb"), "disk_gb": g.get("disk_gb"),
                              "roles": roles, "role_vars": clean_rv})
 
@@ -356,16 +394,32 @@ def build_meta(spec: dict, old: dict | None) -> dict:
         slot = free[0]
     block = range(VMID_BASE + slot * VMIDS_PER, VMID_BASE + (slot + 1) * VMIDS_PER)
     # Bestaande VM-sleutels behouden hun VMID, zodat OpenTofu ze niet vervangt.
-    old_vmids = {vm["key"]: vm["vmid"] for vm in (old or {}).get("vms", [])}
+    old_vms = {vm["key"]: vm for vm in (old or {}).get("vms", [])}
+    bestaan_al = bool(old) and state_resources(dep_id) != 0
     taken = set()
     vms = []
     for g in clean_groups:
         for i in range(1, g["count"] + 1):
             key = f"{g['prefix']}{i:02d}"
-            vmid = old_vmids.get(key)
-            vms.append({"key": key, "name": f"{dep_id}-{key}", "vmid": vmid, "node": node,
-                        "template_vmid": g["template_vmid"], "cpu": g["cpu"], "memory_mb": g["memory_mb"],
-                        "disk_gb": g["disk_gb"], "roles": g["roles"], "role_vars": g["role_vars"], "users": []})
+            oud = old_vms.get(key) or {}
+            vmid = oud.get("vmid")
+            vm = {"key": key, "name": f"{dep_id}-{key}", "vmid": vmid, "node": node, "image": g["image"],
+                  "template_vmid": g["template_vmid"], "cpu": g["cpu"], "memory_mb": g["memory_mb"],
+                  "disk_gb": g["disk_gb"], "roles": g["roles"], "role_vars": g["role_vars"], "users": []}
+            if bestaan_al and oud and (g["image"] or oud.get("image")) and \
+                    (g["image"], g["template_vmid"]) != (oud.get("image"), oud.get("template_vmid")):
+                raise ToolError(f"VM {key} bestaat al met {os_naam(oud)}; een ander besturingssysteem kan niet op een bestaande VM. "
+                                "Maak een nieuwe VM (andere prefix of deployment) en verwijder de oude.")
+            if g["image"]:
+                vm["desktop"] = bool(IMAGES[g["image"]].get("desktop"))
+                # Een geïnstalleerde VM houdt haar ISO, ook als de antwoorden of de catalogus intussen wijzigen.
+                vm["installed"] = bestaan_al and bool(oud.get("installed"))
+                vm["iso"] = oud["iso"] if vm["installed"] else iso_volid(g["image"])
+                if bestaan_al and "disk_format" in oud:
+                    vm["disk_format"] = oud["disk_format"]
+            if oud.get("ipv4"):
+                vm["ipv4"] = oud["ipv4"]
+            vms.append(vm)
             if vmid:
                 taken.add(vmid)
     free_ids = iter(v for v in block if v not in taken)
@@ -381,7 +435,7 @@ def build_meta(spec: dict, old: dict | None) -> dict:
         "schema_version": 1, "deployment_id": dep_id, "naam": naam, "aanvrager_email": email,
         "beschrijving": str(spec.get("beschrijving", ""))[:2000], "ends_at": ends_at,
         "access_mode": mode, "users_sudo": sudo, "users": clean_users,
-        "proxmox": {"node": node, "storage": storage, "bridge": BRIDGE, "vlan": VLAN, "pool": f"deploy-{dep_id}"},
+        "proxmox": {"node": node, "storage": storage, "bridge": BRIDGE, "vlan": VLAN, "pool": POOL},
         "groups": clean_groups, "vms": vms, "vmid_slot": slot,
         "toelichting": str(spec.get("toelichting", ""))[:1000],
     })
@@ -465,7 +519,7 @@ def summary_text(meta: dict, plan: dict, kind: str) -> str:
     if kind == "apply":
         for g in meta["groups"]:
             lines.append(f"Groep {g['prefix']}: {g['count']}x {g['cpu']} vCPU / {g['memory_mb']} MB / {g['disk_gb']} GB, "
-                         f"template {g['template_vmid']}, rollen: {', '.join(g['roles']) or '-'}")
+                         f"{os_naam(g)}, rollen: {', '.join(g['roles']) or '-'}")
         lines.append(f"Proxmox:    node {meta['proxmox']['node']}, storage {meta['proxmox']['storage']}, pool {meta['proxmox']['pool']}")
         lines.append(f"Toegang:    {meta['access_mode']} ({len(meta['users'])} gebruiker(s), sudo: {'ja' if meta['users_sudo'] else 'nee'})")
     if c["update"] or c["delete"]:
@@ -475,11 +529,35 @@ def summary_text(meta: dict, plan: dict, kind: str) -> str:
     return "\n".join(lines)
 
 
+def te_installeren(meta: dict) -> list[dict]:
+    return [vm for vm in meta["vms"] if vm.get("iso") and not vm.get("installed")]
+
+
+def iso_uitleg(meta: dict) -> str:
+    """Wat de gebruiker moet weten over de installatie. Vraagt ook na of de opslag bereikbaar is en welk schijfformaat past."""
+    vms = te_installeren(meta)
+    if not vms:
+        return ""
+    px, node = infra_iso.Proxmox(proxmox_env()), meta["proxmox"]["node"]
+    aanwezig, formaat = px.isos(node, ISO_STORAGE), px.disk_format(node, meta["proxmox"]["storage"])
+    for vm in vms:
+        vm.setdefault("disk_format", formaat)
+    regels = []
+    for naam in sorted({vm["image"] for vm in vms}):
+        img = IMAGES[naam]
+        iso = next(vm["iso"] for vm in vms if vm["image"] == naam)
+        regels.append(f"{img['naam']}: " + ("de ISO staat al klaar" if iso in aanwezig else
+                      f"de ISO ({img['grootte_mb'] / 1000:.1f} GB) wordt eerst gedownload")
+                      + f", daarna installeert de VM zichzelf (maximaal {img['max_minuten']} minuten)")
+    return "Installatie: " + "; ".join(regels)
+
+
 def op_plan(spec: dict) -> dict:
     tmp_id = str(spec.get("deployment_id") or slug(str(spec.get("naam", ""))))
     with lock_for(tmp_id):
         old = load_meta(tmp_id) if ID_RE.fullmatch(tmp_id) else None
         meta = build_meta(spec, old)
+        installatie = iso_uitleg(meta)
         dep_id = meta["deployment_id"]
         d = dep_dir(dep_id)
         d.mkdir(mode=0o750, parents=True, exist_ok=True)
@@ -487,10 +565,10 @@ def op_plan(spec: dict) -> dict:
             if src.exists():
                 shutil.copy2(src, d / src.name)
         tf_spec = {"schema_version": 1, "deployment_id": dep_id, "proxmox": meta["proxmox"],
-                   "vms": [{k: vm[k] for k in ("key", "vmid", "template_vmid", "cpu", "memory_mb", "disk_gb")} for vm in meta["vms"]]}
-        admin_key = (CONF / "admin_ssh_public_key").read_text(encoding="utf-8").strip()
+                   "vms": [{**{k: vm[k] for k in ("key", "vmid", "template_vmid", "cpu", "memory_mb", "disk_gb")},
+                            "iso_file_id": vm.get("iso"), "disk_format": vm.get("disk_format")} for vm in meta["vms"]]}
         tfvars = d / "deployment.auto.tfvars.json"
-        tfvars.write_text(json.dumps({"deployment_spec_json": json.dumps(tf_spec), "admin_ssh_public_key": admin_key}), encoding="utf-8")
+        tfvars.write_text(json.dumps({"deployment_spec_json": json.dumps(tf_spec), "admin_ssh_public_key": admin_key()}), encoding="utf-8")
         os.chmod(tfvars, 0o600)
         for f in PLAN_FILES.values():
             (d / f).unlink(missing_ok=True)
@@ -505,9 +583,16 @@ def op_plan(spec: dict) -> dict:
             raise ToolError("OpenTofu-plan mislukt:\n" + err)
         plan = summarize_plan(dep_id, PLAN_FILES["apply"])
         sha = hashlib.sha256((d / PLAN_FILES["apply"]).read_bytes()).hexdigest()
-        text = summary_text(meta, plan, "apply")
+        text = summary_text(meta, plan, "apply") + (f"\n{installatie}" if installatie else "")
         if not any(plan["counts"].values()):
             (d / PLAN_FILES["apply"]).unlink(missing_ok=True)
+            if te_installeren(meta):
+                # De VM's bestaan en draaien al, maar de installatie was nog niet gezien: opnieuw opvolgen.
+                volg_installatie(meta)
+                return {"deployment_id": dep_id, "wijzigingen": plan["counts"], "samenvatting": text, "status": meta["status"],
+                        "volgende_stap": "Geen wijzigingen nodig; de installatie wordt verder opgevolgd. Roep configure_deployment aan."}
+            if meta["status"] == "apply_failed":
+                meta.update(status="applied", last_error=None)
             save_meta(meta, "plan zonder wijzigingen")
             return {"deployment_id": dep_id, "wijzigingen": plan["counts"], "samenvatting": text,
                     "volgende_stap": "Geen infrastructuurwijzigingen nodig. Je kunt configure_deployment (ansible) opnieuw uitvoeren."}
@@ -524,31 +609,121 @@ def op_plan(spec: dict) -> dict:
                 "volgende_stap": "Toon de samenvatting, vraag de goedkeuringscode en roep daarna apply_deployment aan."}
 
 
+def _fase(meta: dict, tekst: str) -> None:
+    meta["fase"] = tekst
+    save_meta(meta)
+
+
+def _mislukt(meta: dict, kind: str, fout: str) -> None:
+    meta.update(status="apply_failed" if kind == "apply" else "destroy_failed", last_error=fout[:800], fase=None, installing=False)
+    save_meta(meta, f"{kind} mislukt", fout)
+
+
 def _run_apply(dep_id: str, kind: str) -> None:
-    lock = lock_for(dep_id)
-    with lock:
-        meta = load_meta(dep_id)
-        proc = tofu(["apply", "-input=false", "-no-color", PLAN_FILES[kind]], dep_id, 3600)
-        (dep_dir(dep_id) / PLAN_FILES[kind]).unlink(missing_ok=True)
-        if proc.returncode != 0:
-            err = tf_error(proc)
-            meta.update(status="apply_failed" if kind == "apply" else "destroy_failed", last_error=err)
-            save_meta(meta, f"{kind} mislukt", err)
-            return
+    """Draait op de achtergrond. De status (BUSY) houdt andere acties tegen; daarom is hier geen slot nodig."""
+    meta = load_meta(dep_id)
+    try:
         if kind == "apply":
-            out = tofu(["output", "-json", "-no-color"], dep_id, 120)
-            outputs = {k: v.get("value") for k, v in json.loads(out.stdout or "{}").items()} if out.returncode == 0 else {}
-            ips = {k: v.get("ipv4") for k, v in (outputs.get("vms") or {}).items()}
-            for vm in meta["vms"]:
-                vm["ipv4"] = ips.get(vm["key"])
-            meta.update(status="applied", last_error=None)
-            save_meta(meta, "apply klaar", f"{len(meta['vms'])} VM's")
-            return
-        remaining = state_resources(dep_id)
-        if remaining != 0:
-            meta.update(status="destroy_failed", last_error=f"na destroy staan nog {remaining} resource(s) in de state")
-            save_meta(meta, "destroy onvolledig", meta["last_error"])
-            return
+            _apply(meta)
+        else:
+            _destroy(meta)
+    except (ToolError, IsoError) as e:
+        _mislukt(meta, kind, str(e))
+    except Exception as e:    # anders blijft de deployment voor altijd 'bezig'
+        log.exception("%s van %s afgebroken", kind, dep_id)
+        _mislukt(meta, kind, f"onverwachte fout ({type(e).__name__}); zie journalctl -u infra-tf-mcp")
+
+
+def _tofu_apply(meta: dict, kind: str) -> None:
+    dep_id = meta["deployment_id"]
+    proc = tofu(["apply", "-input=false", "-no-color", PLAN_FILES[kind]], dep_id, 3600)
+    (dep_dir(dep_id) / PLAN_FILES[kind]).unlink(missing_ok=True)
+    if proc.returncode != 0:
+        raise ToolError(tf_error(proc))
+
+
+def _apply(meta: dict) -> None:
+    dep_id = meta["deployment_id"]
+    isos = {vm["iso"]: vm["image"] for vm in te_installeren(meta)}
+    if isos:
+        px = infra_iso.Proxmox(proxmox_env())
+        for volid, image in isos.items():
+            if image not in IMAGES:
+                raise ToolError(f"Image '{image}' is intussen niet meer toegestaan. Maak een nieuw plan.")
+            infra_iso.ensure_iso(px, meta["proxmox"]["node"], volid, image, IMAGES[image], ISO_DIR, admin_key(),
+                                 ROOT / "iso-werk", lambda tekst: _fase(meta, tekst))
+    _fase(meta, "VM's aanmaken")
+    _tofu_apply(meta, "apply")
+    out = tofu(["output", "-json", "-no-color"], dep_id, 120)
+    outputs = {k: v.get("value") for k, v in json.loads(out.stdout or "{}").items()} if out.returncode == 0 else {}
+    ips = {k: v.get("ipv4") for k, v in (outputs.get("vms") or {}).items()}
+    for vm in meta["vms"]:
+        vm["ipv4"] = ips.get(vm["key"]) or vm.get("ipv4")
+    if te_installeren(meta):
+        volg_installatie(meta)
+        return
+    _klaar(meta)
+
+
+def _klaar(meta: dict) -> None:
+    meta.update(status="applied", last_error=None, fase=None, installing=False)
+    save_meta(meta, "apply klaar", f"{len(meta['vms'])} VM's")
+
+
+def volg_installatie(meta: dict) -> None:
+    """Wacht op de achtergrond tot de VM's zichzelf geïnstalleerd hebben. Loopt door na een herstart van infra-tf."""
+    minuten = max(IMAGES.get(vm["image"], {}).get("max_minuten", 120) for vm in te_installeren(meta))
+    meta.update(status="applying", installing=True, last_error=None,
+                install_deadline=(now() + timedelta(minutes=minuten)).isoformat())
+    save_meta(meta, "installatie gestart", f"{len(te_installeren(meta))} VM's, maximaal {minuten} minuten")
+    threading.Thread(target=_wacht_op_installatie, args=(meta["deployment_id"],), daemon=True).start()
+
+
+def _wacht_op_installatie(dep_id: str) -> None:
+    meta = load_meta(dep_id)
+    try:
+        px, node = infra_iso.Proxmox(proxmox_env()), meta["proxmox"]["node"]
+        deadline = datetime.fromisoformat(meta["install_deadline"])
+        for vm in te_installeren(meta):    # Ansible configureert alleen VM's met deze tags (zie main.tf)
+            px.set_tags(node, vm["vmid"], ["infra-agent", dep_id])
+        uit: dict[str, int] = {}
+        while open_vms := te_installeren(meta):
+            _fase(meta, f"besturingssysteem installeren ({len(meta['vms']) - len(open_vms)} van {len(meta['vms'])} VM's klaar)")
+            for vm in open_vms:
+                ip = px.guest_ip(node, vm["vmid"])
+                if ip:
+                    vm.update(installed=True, ipv4=ip)
+                    save_meta(meta, "VM geïnstalleerd", vm["name"])
+                    continue
+                try:
+                    uit[vm["key"]] = 0 if px.running(node, vm["vmid"]) else uit.get(vm["key"], 0) + 1
+                except IsoError as e:    # Proxmox even weg: gewoon verder wachten
+                    log.warning("%s: %s", vm["name"], e)
+            open_vms = te_installeren(meta)
+            # Drie keer na elkaar uit: de installer is gestopt. Een herstart telt niet, dan blijft de VM draaien.
+            gestopt = [vm["name"] for vm in open_vms if uit.get(vm["key"], 0) >= 3]
+            if open_vms and len(gestopt) == len(open_vms):
+                raise ToolError(f"De installatie is gestopt op {', '.join(gestopt)}. Start de VM en kijk mee op de console in Proxmox.")
+            if open_vms and now() > deadline:
+                raise ToolError(f"Niet op tijd geïnstalleerd: {', '.join(vm['name'] for vm in open_vms)}. "
+                                "Kijk op de console van de VM in Proxmox waar de installatie blijft hangen.")
+            if open_vms:
+                time.sleep(20)
+        _klaar(meta)
+    except (ToolError, IsoError) as e:
+        _mislukt(meta, "apply", str(e))
+    except Exception as e:
+        log.exception("opvolgen van de installatie van %s afgebroken", dep_id)
+        _mislukt(meta, "apply", f"onverwachte fout ({type(e).__name__}); zie journalctl -u infra-tf-mcp")
+
+
+def _destroy(meta: dict) -> None:
+    dep_id = meta["deployment_id"]
+    _tofu_apply(meta, "destroy")
+    remaining = state_resources(dep_id)
+    if remaining != 0:
+        raise ToolError(f"na destroy staan nog {remaining} resource(s) in de state")
+    with lock_for(dep_id):    # niemand mag de map gebruiken terwijl ze verplaatst wordt
         meta.update(status="destroyed", last_error=None)
         save_meta(meta, "destroy klaar")
         ARCHIVE_DIR.mkdir(mode=0o750, exist_ok=True)
@@ -573,8 +748,10 @@ def op_apply(dep_id: str, plan_sha: str, code: str, kind: str) -> dict:
         save_meta(meta, f"{kind} goedgekeurd", f"sha {plan_sha[:12]}")
     threading.Thread(target=_run_apply, args=(dep_id, kind), daemon=True).start()
     wat = "aangemaakt/gewijzigd" if kind == "apply" else "verwijderd"
+    duur = ("dit duurt 15 minuten tot 2 uur, want het besturingssysteem wordt geïnstalleerd"
+            if kind == "apply" and te_installeren(meta) else "dit duurt enkele minuten")
     return {"deployment_id": dep_id, "status": meta["status"],
-            "bericht": f"Goedgekeurd. De VM's worden nu {wat}; dit duurt enkele minuten. Volg op met get_deployment."
+            "bericht": f"Goedgekeurd. De VM's worden nu {wat}; {duur}. Volg op met get_deployment."
                        + (" Roep meteen configure_deployment (ansible) aan: die wacht zelf tot de VM's klaar zijn." if kind == "apply" else "")}
 
 
@@ -627,11 +804,11 @@ def public_view(meta: dict, include_users: bool) -> dict:
     keys = {u["name"]: u["ssh_public_key"] for u in meta.get("users", [])}
     vms = []
     for vm in meta.get("vms", []):
-        v = {k: vm.get(k) for k in ("key", "name", "vmid", "node", "cpu", "memory_mb", "disk_gb", "roles", "role_vars", "ipv4")}
+        v = {k: vm.get(k) for k in ("key", "name", "vmid", "node", "image", "desktop", "cpu", "memory_mb", "disk_gb", "roles", "role_vars", "ipv4")}
         v["users"] = ([{"name": n, "ssh_public_key": keys.get(n, ""), "sudo": meta.get("users_sudo", False)} for n in vm.get("users", [])]
                       if include_users else list(vm.get("users", [])))
         vms.append(v)
-    out = {k: meta.get(k) for k in ("deployment_id", "naam", "aanvrager_email", "beschrijving", "status", "ends_at",
+    out = {k: meta.get(k) for k in ("deployment_id", "naam", "aanvrager_email", "beschrijving", "status", "fase", "ends_at",
                                     "access_mode", "proxmox", "last_error", "created_at", "updated_at", "toelichting")}
     out["vms"] = vms
     out["wacht_op_goedkeuring"] = (meta.get("pending") or {}).get("kind")
@@ -657,15 +834,16 @@ mcp = FastMCP("infra-tf", auth=StaticTokenVerifier(tokens=tokens, required_scope
 async def _call(fn, *args):
     try:
         return await anyio.to_thread.run_sync(fn, *args)
-    except ToolError as e:
+    except (ToolError, IsoError) as e:
         return {"fout": str(e)}
 
 
 @mcp.tool
 async def get_limits() -> dict:
     """Toegestane keuzes en grenzen voor een deployment. Roep dit aan vóór je een spec opstelt."""
-    return {"nodes": ALLOWED_NODES, "storages": ALLOWED_STORAGES, "templates": TEMPLATES,
-            "rollen": ROLES, "limieten": LIMITS, "netwerk": {"bridge": BRIDGE, "vlan": VLAN},
+    images = {k: {v: img[v] for v in ("naam", "min_memory_mb", "min_disk_gb", "desktop")} for k, img in IMAGES.items()}
+    return {"nodes": ALLOWED_NODES, "storages": ALLOWED_STORAGES, "images": images, "templates": TEMPLATES,
+            "rollen": ROLES, "limieten": LIMITS, "netwerk": {"bridge": BRIDGE, "vlan": VLAN}, "pool": POOL,
             "goedkeuring": APPROVAL_MODE}
 
 
@@ -676,7 +854,9 @@ async def plan_deployment(spec: dict) -> dict:
     spec-velden: naam, aanvrager_email, beschrijving, ends_at (ISO-datum of null),
     access_mode (per_vm = elke gebruiker een eigen VM | all = alle gebruikers op alle VM's | none),
     users_sudo (bool), users [{name, ssh_public_key}], proxmox {node, storage},
-    groups [{prefix, count, template_vmid, cpu, memory_mb, disk_gb, roles, role_vars}], toelichting.
+    groups [{prefix, count, image, cpu, memory_mb, disk_gb, roles, role_vars}], toelichting.
+    image = besturingssysteem uit get_limits.images; het wordt automatisch vanaf een ISO geïnstalleerd.
+    In plaats van image kan template_vmid (uit get_limits.templates) om een bestaand template te klonen.
     Optioneel deployment_id om een bestaande deployment te wijzigen (zelfde aanvrager).
     Na een geslaagd plan wordt een goedkeuringscode naar de goedkeurders gestuurd; jij krijgt die code niet.
     """
@@ -739,7 +919,12 @@ async def list_deployments(expired_only: bool = False) -> dict:
 def recover_interrupted() -> None:
     """Na een herstart kan een apply/destroy niet meer lopen: markeer als mislukt."""
     for m in all_metas():
-        if m.get("status") in BUSY:
+        if m.get("status") == "applying" and m.get("installing"):
+            # De VM's installeren zichzelf verder; alleen het opvolgen was gestopt.
+            log.info("installatie van %s wordt verder opgevolgd", m["deployment_id"])
+            threading.Thread(target=_wacht_op_installatie, args=(m["deployment_id"],), daemon=True).start()
+        elif m.get("status") in BUSY:
+            m["fase"] = None
             m["status"] = "apply_failed" if m["status"] == "applying" else "destroy_failed"
             m["last_error"] = "Onderbroken door een herstart van infra-tf; controleer de state en plan opnieuw."
             save_meta(m, "onderbroken")

@@ -38,7 +38,7 @@ sudo nano /etc/infra-agent/proxmox.env
 
 ```dotenv
 PROXMOX_VE_ENDPOINT=https://<proxmox-host>:8006/
-PROXMOX_VE_API_TOKEN=opentofu@pve!infra=<secret van pveum user token add>
+PROXMOX_VE_API_TOKEN=opentofu@pve!infra=<PROXMOX_VE_API_TOKEN_GEHEIM uit /root/infra-test.env op de Proxmox-node>
 ```
 
 Gebruik dezelfde Proxmox-hostnaam als in `~/Projects/proxmox-agent/.env`, want die moet overeenkomen met het certificaat.
@@ -61,7 +61,9 @@ MCP_TOKEN_AGENT=<uitvoer van openssl hierboven>
 MCP_TOKEN_ANSIBLE=<inhoud van secrets/infra_tf_token op de n8n-VM>
 ALLOWED_NODES=<jouw node, bv. pve1>
 ALLOWED_STORAGES=<bv. local-lvm>
-TEMPLATES='9000=Debian 13 cloud-init'
+IMAGES=debian-13,linuxmint-22.3
+ISO_STORAGE=infra-iso
+POOL=infra-agent
 BRIDGE=<bv. vmbr0>
 # Leeg = geen VLAN-tag
 VLAN=
@@ -135,7 +137,7 @@ Alleen nodig als je op deze VM al eerder de Terraform-versie van `setup.sh` hebt
 
 4. Maak openstaande plannen opnieuw. Een plan dat nog met Terraform gemaakt is, wordt geweigerd met "Dit plan is nog met Terraform gemaakt ..."; vraag de agent dan om een nieuw plan.
 
-Het eerste plan van een bestaande deployment toont één wijziging per VM en één voor de pool. Dat is alleen de omschrijving in Proxmox ("Beheerd door OpenTofu"); VM's worden niet vervangen of herstart. Staat er meer in het plan (zeker een `delete`), keur het dan niet goed en kijk eerst in het planlog in `/var/log/infra-agent`.
+Het eerste plan van een bestaande deployment toont één wijziging per VM: de omschrijving ("Beheerd door OpenTofu") en de pool, want alle VM's komen nu in de vaste pool uit `POOL`. De oude pool `deploy-<id>` staat er als één `delete` bij; daarvoor heeft het token tijdelijk nog `Pool.Allocate` op `/pool` nodig. VM's worden niet vervangen of herstart. Staat er iets anders in het plan (zeker de `delete` van een VM), keur het dan niet goed en kijk eerst in het planlog in `/var/log/infra-agent`.
 
 Werkt alles, dan mag Terraform weg (optioneel):
 

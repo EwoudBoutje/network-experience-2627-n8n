@@ -15,7 +15,7 @@ MODULE_SRC="$(cd "$SRC_DIR/../opentofu" && pwd)"
 
 echo "== Pakketten"
 apt-get update -qq
-apt-get install -y -qq python3 python3-venv ca-certificates curl gnupg >/dev/null
+apt-get install -y -qq python3 python3-venv ca-certificates curl gnupg xorriso >/dev/null
 # Officiële OpenTofu-repository: https://opentofu.org/docs/intro/install/deb/
 # Een bestaand terraform-pakket blijft staan; infra-tf gebruikt het niet.
 if ! command -v tofu >/dev/null; then
@@ -52,7 +52,9 @@ if [ -f "$MODULE_SRC/.terraform.lock.hcl" ]; then
   install -m 0644 "$MODULE_SRC/.terraform.lock.hcl" /opt/infra-agent/module.new/
 fi
 rm -rf /opt/infra-agent/module && mv /opt/infra-agent/module.new /opt/infra-agent/module
-install -m 0644 "$SRC_DIR/infra_tf_mcp.py" /opt/infra-agent/bin/infra_tf_mcp.py
+install -m 0644 "$SRC_DIR/infra_tf_mcp.py" "$SRC_DIR/infra_iso.py" /opt/infra-agent/bin/
+install -d -o root -g root -m 0755 /opt/infra-agent/iso
+install -o root -g root -m 0644 "$SRC_DIR"/iso/* /opt/infra-agent/iso/
 install -m 0644 "$SRC_DIR/infra-tf-mcp.service" /etc/systemd/system/infra-tf-mcp.service
 
 echo "== Configuratie"
@@ -67,6 +69,10 @@ fi
 if [ ! -s /etc/infra-agent/admin_ssh_public_key ]; then
   install -o root -g tfrunner -m 0640 /dev/null /etc/infra-agent/admin_ssh_public_key
   echo "   -> zet de publieke sleutel van ansible-mcp (vm_ssh_key.pub) in /etc/infra-agent/admin_ssh_public_key"
+fi
+
+if ! grep -q '^ISO_STORAGE=' /etc/infra-agent/config.env; then
+  echo "   -> nieuw: zet IMAGES en ISO_STORAGE in /etc/infra-agent/config.env om VM's vanaf een ISO te installeren (zie config.env.example)"
 fi
 
 systemctl daemon-reload

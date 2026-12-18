@@ -3,7 +3,7 @@ output "deployment_id" {
 }
 
 output "pool" {
-  value = proxmox_virtual_environment_pool.deployment.pool_id
+  value = local.proxmox.pool
 }
 
 output "vms" {

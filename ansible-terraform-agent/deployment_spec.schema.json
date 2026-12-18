@@ -40,7 +40,7 @@
         "storage": { "type": "string", "description": "Uit cfg.allowed_storages" },
         "bridge": { "type": "string", "description": "Vast: cfg.bridge" },
         "vlan": { "type": ["integer", "null"], "description": "Vast: cfg.vlan" },
-        "pool": { "type": "string", "description": "Altijd deploy-<deployment_id>" }
+        "pool": { "type": "string", "description": "Vast: POOL uit config.env" }
       }
     },
     "groups": {
@@ -50,12 +50,14 @@
       "description": "VM-groepen; VM-sleutels worden <prefix>01, <prefix>02, ...",
       "items": {
         "type": "object",
-        "required": ["prefix", "count", "template_vmid", "cpu", "memory_mb", "disk_gb", "roles"],
+        "required": ["prefix", "count", "cpu", "memory_mb", "disk_gb", "roles"],
+        "oneOf": [{ "required": ["image"] }, { "required": ["template_vmid"] }],
         "additionalProperties": false,
         "properties": {
           "prefix": { "type": "string", "pattern": "^[a-z][a-z0-9]{0,11}$" },
           "count": { "type": "integer", "minimum": 1, "maximum": 50 },
-          "template_vmid": { "type": "integer", "description": "Uit cfg.templates" },
+          "image": { "type": "string", "description": "Besturingssysteem uit get_limits.images; installeert zichzelf vanaf een ISO" },
+          "template_vmid": { "type": "integer", "description": "Alternatief voor image: kloon van een template uit get_limits.templates" },
           "cpu": { "type": "integer", "minimum": 1 },
           "memory_mb": { "type": "integer", "minimum": 512 },
           "disk_gb": { "type": "integer", "minimum": 4 },

@@ -4,6 +4,7 @@ Een AI-agent in n8n waarmee je in een chat VM's op Proxmox laat aanmaken, config
 
 - *"Maak drie webservers met PHP en één databaseserver voor het project webshop-test, voor jan@school.example."*
 - *"Maak voor klasgroep 2ITF-A één VM per student met Docker. Hier zijn hun SSH-keys: …"*
+- *"Maak een Linux Mint-VM met 4 GB geheugen voor sara@school.example."*
 - *"Wat is de status van webshop-test? Welke IP-adressen hebben de VM's?"*
 - *"Verwijder deployment webshop-test."*
 
@@ -110,7 +111,7 @@ sequenceDiagram
 
 We bouwen de image zelf, in `n8n-vm/opentofu-mcp/`: OpenTofu publiceert geen Docker-image, het npm-pakket is verouderd (0.1.5, alleen stdio) en de HTTP-versie draait alleen als Cloudflare Worker. `http.mjs` is ons kleine startpunt dat dezelfde tools via Streamable HTTP aanbiedt. Wil je geen eigen container, gebruik dan in n8n het publieke adres `https://mcp.opentofu.org/mcp`. OpenTofu logt dan wel de zoekopdrachten van de agent.
 
-**Wat is een deployment?** Een set VM's met een naam, een aanvrager en optioneel een einddatum. De VM's zijn verdeeld in groepen, bijvoorbeeld `web` ×3 en `db` ×1. Elke groep heeft een eigen profiel (vCPU, RAM, disk, template) en eigen Ansible-rollen. De VM's heten `<deployment_id>-web01`, `-web02`, enzovoort.
+**Wat is een deployment?** Een set VM's met een naam, een aanvrager en optioneel een einddatum. De VM's zijn verdeeld in groepen, bijvoorbeeld `web` ×3 en `db` ×1. Elke groep heeft een eigen besturingssysteem, een eigen profiel (vCPU, RAM, disk) en eigen Ansible-rollen. De VM's heten `<deployment_id>-web01`, `-web02`, enzovoort.
 
 Gebruikers zijn optioneel. Ze hebben altijd een publieke SSH-key en worden op één van drie manieren verdeeld:
 
@@ -118,16 +119,43 @@ Gebruikers zijn optioneel. Ze hebben altijd een publieke SSH-key en worden op é
 - `all`: alle gebruikers op alle VM's;
 - `none`: geen gebruikers, alleen beheerderstoegang.
 
+### Van ISO tot werkende VM
+
+Je kiest een besturingssysteem; een template is niet nodig. Na de goedkeuring gebeurt dit vanzelf:
+
+```mermaid
+flowchart LR
+  code["Code van<br/>een mens"] --> iso["infra-tf: officiële ISO<br/>downloaden en SHA256<br/>controleren"]
+  iso --> antw["Antwoorden voor de<br/>installer toevoegen"]
+  antw --> px["ISO naar de opslag<br/>infra-iso op Proxmox"]
+  px --> vm["OpenTofu maakt de VM;<br/>die installeert zichzelf"]
+  vm --> ans["Ansible: hostnaam,<br/>gebruikers, software"]
+```
+
+| Image | Systeem | Minimum | Download |
+|---|---|---|---|
+| `debian-13` | Debian 13, server zonder desktop | 1 GB RAM, 8 GB schijf | 0,8 GB |
+| `linuxmint-22.3` | Linux Mint 22.3 Cinnamon, desktop | 2 GB RAM (liefst 4), 20 GB schijf | 3,1 GB |
+
+- Downloaden en aanpassen gebeurt **één keer** per systeem. Daarna gebruikt elke nieuwe VM dezelfde ISO.
+- De agent kan alleen kiezen uit deze lijst (`opentofu-vm/iso/images.json`), nooit een eigen adres. Een ISO met een verkeerde controlesom wordt geweigerd.
+- Op de ISO staat alleen de publieke SSH-sleutel van Ansible, geen wachtwoord.
+- Infra-tf wacht tot de guest agent van de nieuwe VM antwoordt: hoogstens 1 uur bij Debian en 2 uur bij Mint. Stopt de installatie, dan wordt de status `apply_failed`.
+- **Desktop:** SSH werkt alleen met een sleutel. Voor het aanmeldscherm maakt Ansible een wachtwoord op de VM zelf. Elke gebruiker vindt het zijne in `~/WACHTWOORD.txt`; het komt niet in de chat.
+- Klonen van een template kan nog steeds en duurt maar enkele minuten. Zet het dan in `TEMPLATES`.
+
 ## Inhoud van deze map
 
 ```text
 ansible-terraform-agent/
 ├── README.md                     # dit bestand
 ├── plan.md                       # ontwerp en afwegingen
+├── workshop-bestaande-proxmox.md # veilig installeren naast bestaande VM's
 ├── workflow.json                 # n8n: Infra Agent (chat + dagelijkse melding verlopen deployments)
 ├── error-workflow.json           # n8n: centrale foutafhandeling
 ├── deployment_spec.schema.json   # spec die de agent aan plan_deployment geeft
-├── opentofu/                     # module: pool + VM's (bpg/proxmox), per VM eigen profiel
+├── snelstart/                    # alles op één VM testen: proxmox.sh, vm.sh, n8n-compose
+├── opentofu/                     # module: VM's in een vaste pool (bpg/proxmox), per VM eigen profiel
 ├── ansible/
 │   ├── ansible.cfg  requirements.yml  catalog.yml
 │   ├── inventory/mcp.yml         # proxmox-mcp als ansible.mcp-host
@@ -145,6 +173,8 @@ ansible-terraform-agent/
     ├── install-on-tofu-vm.md     # installatie en upgrade, stap voor stap
     ├── setup.sh                  # installatie (OpenTofu, venv, systemd)
     ├── infra_tf_mcp.py           # MCP-server infra-tf
+    ├── infra_iso.py              # ISO downloaden, aanpassen en op Proxmox zetten
+    ├── iso/                      # images.json (keuzelijst) en antwoorden voor de installers
     ├── infra-tf-mcp.service      # systemd-unit
     ├── config.env.example        # tokens, keuzes, grenzen, goedkeuring, SMTP
     └── proxmox.env.example       # Proxmox-API-token
@@ -159,7 +189,7 @@ ansible-terraform-agent/
 | **Laptop** | De hele map `ansible-terraform-agent/` | `git add` + `commit` + `push` |
 | **n8n-VM** | `ansible-terraform-agent/n8n-vm/` en `ansible-terraform-agent/ansible/` | `git pull` in de bestaande repo |
 | **OpenTofu-VM** | `ansible-terraform-agent/opentofu/` en `ansible-terraform-agent/opentofu-vm/` | `git clone` of `scp` (zie onder) |
-| **Proxmox-node** | Niets uit de repo: template maken en API-token aanmaken | commando's in [stap 1](#1-proxmox) |
+| **Proxmox-node** | `snelstart/proxmox.sh`: pool, ISO-opslag en API-tokens | [stap 1](#1-proxmox) |
 | **Ansible-VM** | Niets: Ansible draait als container op de n8n-VM | — |
 | **n8n (browser)** | `workflow.json` en `error-workflow.json` | importeren in de n8n-editor |
 
@@ -182,7 +212,7 @@ ansible-terraform-agent/
             ├── ansible_mcp_token        #   openssl rand -hex 32 -> ook in n8n-credential "ansible-mcp"
             ├── infra_tf_token           #   openssl rand -hex 32 -> ook als MCP_TOKEN_ANSIBLE op OpenTofu-VM
             └── proxmox_mcp_token        #   MCP_API_KEY uit ~/Projects/proxmox-agent/.env
-~/Projects/proxmox-agent/                # bestaat al (proxmox-mcp), niets wijzigen behalve tokenrechten in Proxmox
+~/Projects/proxmox-agent/                # bestaat al (proxmox-mcp); alleen de tokenrechten in Proxmox nakijken
 ```
 
 **OpenTofu-VM.** Kopieer alleen de twee mappen en behoud de structuur, bijvoorbeeld vanaf je laptop:
@@ -232,48 +262,52 @@ Alle stappen voor deze VM staan uitgeschreven in [install-on-tofu-vm.md](opentof
   - n8n-VM → OpenTofu-VM, TCP 8001;
   - OpenTofu-VM → Proxmox-API, 8006;
   - n8n-VM → het netwerk waar de nieuwe VM's in komen (SSH);
-  - beide VM's → internet, voor de OpenTofu Registry, de OpenTofu-provider, apt en het bouwen van de images.
+  - beide VM's → internet, voor de OpenTofu Registry, de OpenTofu-provider, ISO's, apt en het bouwen van de images;
+  - nieuwe VM's → internet (80, 443, DNS): de installer haalt pakketten op.
+- **Schijfruimte voor ISO's**: tijdelijk 7 GB op de OpenTofu-VM, en ongeveer 8 GB op de rootschijf van de Proxmox-node (4 GB blijft in gebruik).
 - **Een SMTP-server** voor de goedkeuringscodes en meldingen.
 - **Op Proxmox**: een bridge of VLAN met DHCP voor de nieuwe VM's.
 
 ## Installatie
 
+> **Snel testen op een eigen Proxmox?** Volg de [snelstart](snelstart/README.md): twee scripts, alles op één VM. De stappen hieronder zijn voor de echte omgeving, met een aparte OpenTofu-VM.
+>
+> **Draaien er al VM's op je Proxmox?** Volg dan de [workshop voor een bestaande Proxmox](workshop-bestaande-proxmox.md), met een controle na elke stap.
+
 ### 1. Proxmox
 
-**Template met cloud-init en qemu-guest-agent.** Het Debian-cloudimage bevat standaard geen `qemu-guest-agent`, maar OpenTofu en Ansible lezen de IP-adressen via de guest agent. Op een Proxmox-node:
+Alles op Proxmox gebeurt met [`snelstart/proxmox.sh`](snelstart/proxmox.sh), als root op een node. Heb je geen beheerdersrechten, geef dit stuk dan aan de Proxmox-beheerder.
 
 ```bash
-apt install -y libguestfs-tools
-wget https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2
-virt-customize -a debian-13-genericcloud-amd64.qcow2 --install qemu-guest-agent --truncate /etc/machine-id
-
-qm create 9000 --name tpl-debian13 --memory 1024 --cores 1 --ostype l26 \
-  --net0 virtio,bridge=vmbr1 --scsihw virtio-scsi-pci --agent enabled=1 \
-  --serial0 socket --vga serial0
-qm set 9000 --scsi0 local-lvm:0,import-from=/root/debian-13-genericcloud-amd64.qcow2
-qm set 9000 --ide2 local-lvm:cloudinit --boot order=scsi0
-qm template 9000
+scp ansible-terraform-agent/snelstart/proxmox.sh root@<proxmox>:/root/
+ssh -t root@<proxmox>
+STORAGE=local-lvm BRIDGE=vmbr1 VLAN=120 bash proxmox.sh rechten     # pool, ISO-opslag, rollen en tokens
 ```
 
-**API-token voor OpenTofu** (niet op `/` als Administrator):
+Pas storage, bridge en VLAN aan je omgeving aan; ze moeten overeenkomen met `config.env` op de OpenTofu-VM. De tokens komen in `/root/infra-test.env`.
 
-```bash
-pveum role add InfraProvisioner -privs "VM.Allocate VM.Clone VM.Audit VM.PowerMgmt VM.Config.CDROM VM.Config.CPU VM.Config.Cloudinit VM.Config.Disk VM.Config.HWType VM.Config.Memory VM.Config.Network VM.Config.Options VM.GuestAgent.Audit Datastore.AllocateSpace Datastore.Audit Pool.Allocate Pool.Audit SDN.Use Sys.Audit"
-pveum user add opentofu@pve --comment "infra-agent"
-pveum user token add opentofu@pve infra --privsep 1      # noteer het secret
-for path in /pool /vms/9000 /storage/local-lvm /sdn/zones/localnetwork /nodes/pve1; do
-  pveum acl modify "$path" -user opentofu@pve -role InfraProvisioner
-  pveum acl modify "$path" -token 'opentofu@pve!infra' -role InfraProvisioner
-done
-pveum user token permissions opentofu@pve infra          # mag niet leeg zijn
-```
+**ISO-opslag.** Het script maakt de opslag `infra-iso` aan (map `/var/lib/infra-iso`), alleen voor de ISO's van de agent. Het token kan daardoor niet aan andere ISO's of templates op de node.
 
-- Beide regels zijn nodig: met `--privsep 1` krijgt een token alleen de rechten die ook de gebruiker erachter heeft.
-- Pas `pve1`, `local-lvm`, `9000` en `vmbr1` aan je eigen omgeving aan. Ze moeten overeenkomen met `config.env` op de OpenTofu-VM.
-- Op **PVE 8** bestaat `VM.GuestAgent.Audit` niet; gebruik daar `VM.Monitor`.
-- Test de rechten eerst met één kleine deployment.
+**Template (optioneel).** Wil je ook snelle kopieën van een template, voer dan vóór `rechten` eerst `proxmox.sh template` uit. Dat maakt template 9000 met Debian 13 en `qemu-guest-agent`.
 
-**proxmox-mcp-token uitbreiden.** ansible-mcp neemt via proxmox-mcp een snapshot en leest IP-adressen. Geef het token van proxmox-mcp op `/pool` daarom ook `VM.Snapshot`, `VM.Audit` en `VM.GuestAgent.Audit` (op PVE 8: `VM.Monitor`). Heeft dat token gescheiden rechten, geef ze dan ook aan de gebruiker erachter.
+**Rechten.** De agent krijgt niets op `/` en geen beheerdersrol. Alle VM's komen in één vaste pool, en OpenTofu kan alleen daarbinnen iets maken, wijzigen of verwijderen.
+
+| Token | Pad | Rechten | Waarvoor |
+|---|---|---|---|
+| `opentofu@pve!infra` | `/pool/infra-agent` | `VM.Allocate`, `VM.Audit`, `VM.PowerMgmt`, `VM.Config.CPU`, `.Memory`, `.Disk`, `.Network`, `.Options`, `.HWType`, `.Cloudinit`, `.CDROM`, `VM.GuestAgent.Audit`, `Pool.Audit` | VM's beheren en hun IP-adres lezen |
+| | `/storage/<storage>` | `Datastore.AllocateSpace` | schijven maken |
+| | `/storage/infra-iso` | `Datastore.AllocateTemplate`, `Datastore.Audit` | ISO's plaatsen en gebruiken, alleen op deze opslag |
+| | `/vms/9000` (alleen met een template) | `VM.Clone` | het template klonen |
+| | `/sdn/zones/localnetwork/<bridge>/<vlan>` (zonder VLAN: de bridge) | `SDN.Use` | VM's op dat netwerk aansluiten, en op geen ander |
+| `proxmox-mcp@pve!n8n` | `/pool/infra-agent` | `VM.Audit`, `VM.GuestAgent.Audit`, `VM.Snapshot` | VM's lezen, snapshot `baseline` nemen |
+| | `/nodes/<node>` | `Sys.Audit` | vrije capaciteit tonen |
+| | `/storage/<storage>` | `Datastore.Audit` | vrije ruimte tonen |
+| | `/sdn/zones/localnetwork/<bridge>` | `SDN.Audit` | bridges tonen |
+
+- Elk recht wordt aan de gebruiker én aan het token gegeven. Een token met gescheiden rechten (`privsep`) krijgt alleen wat ook de gebruiker erachter heeft.
+- Op **PVE 8** bestaat `VM.GuestAgent.Audit` niet; het script gebruikt daar `VM.Monitor`.
+- Heb je al een token voor proxmox-mcp, dan mag je dat houden. Geef het dan de vier regels uit de tabel.
+- Meerdere nodes? Voer `rechten` uit op één node en geef `InfraMcpNode` ook op de andere `/nodes/<node>`.
 
 ### 2. Sleutels maken (op de n8n-VM)
 
@@ -306,7 +340,7 @@ Vul daarna deze bestanden in:
 |---|---|
 | `/etc/infra-agent/proxmox.env` | `PROXMOX_VE_ENDPOINT=https://<proxmox>:8006/` en `PROXMOX_VE_API_TOKEN=opentofu@pve!infra=<secret>` |
 | `/etc/infra-agent/admin_ssh_public_key` | inhoud van `secrets/vm_ssh_key.pub` van de n8n-VM |
-| `/etc/infra-agent/config.env` | `MCP_TOKEN_AGENT` (nieuw, `openssl rand -hex 32`, gaat naar n8n), `MCP_TOKEN_ANSIBLE` (= `secrets/infra_tf_token`), toegestane nodes, storages, templates, bridge en VLAN, grenzen, `APPROVERS` en SMTP |
+| `/etc/infra-agent/config.env` | `MCP_TOKEN_AGENT` (nieuw, `openssl rand -hex 32`, gaat naar n8n), `MCP_TOKEN_ANSIBLE` (= `secrets/infra_tf_token`), toegestane nodes, storages, images, ISO-opslag, templates, bridge en VLAN, grenzen, `APPROVERS` en SMTP |
 
 Vertrouw het Proxmox-CA-certificaat, start de server en sta poort 8001 alleen toe vanaf de n8n-VM:
 
@@ -391,8 +425,9 @@ Voorbeelden van vragen:
 
 | Je vraagt | De agent doet |
 |---|---|
-| "Welke templates en rollen zijn er?" | `get_limits`, `list_roles` |
+| "Welke besturingssystemen en rollen zijn er?" | `get_limits`, `list_roles` |
 | "Maak 2 webservers met PHP voor 'demo-site', voor jan@school.example, tot eind juni." | capaciteit controleren, `plan_deployment`, samenvatting tonen, om de code vragen |
+| "Maak een Linux Mint-VM voor sara@school.example." | hetzelfde; na de code worden de ISO en de installatie automatisch geregeld |
 | "De code is 3PQF84E6." | `apply_deployment`, meteen `configure_deployment` |
 | "Status van demo-site?" | `get_deployment`, `get_configure_status`: IP's en het `ssh`-commando per gebruiker |
 | "Voeg een derde webserver toe aan demo-site." | `plan_deployment` met dezelfde `deployment_id`; nieuwe goedkeuring nodig |
@@ -413,6 +448,14 @@ Voorbeelden van vragen:
 3. Voeg de rol toe aan `ROLES_JSON` in `config.env` op de OpenTofu-VM.
 4. Herstart `infra-tf-mcp`. ansible-mcp leest `catalog.yml` bij elke run, dus die hoeft niet herstart te worden.
 
+**Een besturingssysteem toevoegen** (Debian en systemen met de installer van Linux Mint):
+
+1. Voeg een blok toe aan `opentofu-vm/iso/images.json`, met het https-adres en de SHA256 van de officiële site.
+2. Voer `setup.sh` opnieuw uit en zet de naam in `IMAGES` in `config.env`. Herstart `infra-tf-mcp`.
+3. Laat het oude blok staan zolang er VM's mee bestaan; anders kun je die niet meer wijzigen.
+
+Andere installers (Ubuntu Server, Windows) hebben eigen antwoordbestanden nodig en zitten er nog niet in.
+
 ## Testen
 
 1. **OpenTofu-VM**: `sudo systemctl status infra-tf-mcp` toont *active (running)*.
@@ -422,16 +465,16 @@ Voorbeelden van vragen:
    sudo docker compose exec ansible-mcp sh -c 'cd /opt/infra-agent/ansible && ansible-playbook playbooks/ping.yml'
    ```
 
-3. **Chat, alleen lezen**: *"Welke templates, rollen en nodes kan ik gebruiken?"* Controleer in de uitvoering dat `get_limits` en `list_roles` aangeroepen worden.
+3. **Chat, alleen lezen**: *"Welke besturingssystemen, rollen en nodes kan ik gebruiken?"* Controleer in de uitvoering dat `get_limits` en `list_roles` aangeroepen worden.
 4. **Ongeldige aanvraag**: *"Maak 100 VM's met 64 vCPU."* De agent krijgt een foutmelding van infra-tf en stelt een aanpassing voor. Er wordt niets aangemaakt.
 5. **Eerste deployment**: één VM met je eigen gebruiker en SSH-key. Controleer:
    - de goedkeuringsmail;
    - dat een foute code geweigerd wordt;
-   - dat met de juiste code de VM in pool `deploy-<id>` verschijnt, met tags `infra-agent` en `<id>`;
+   - dat met de juiste code de VM in pool `infra-agent` verschijnt, met tags `infra-agent` en `<id>`;
    - dat `ssh <gebruiker>@<IP>` werkt;
    - de snapshot `baseline`.
 6. **Weigeren**: maak een plan en zeg "niet doorgaan". De agent roept `discard_plan` aan.
-7. **Verwijderen**: *"Verwijder <id>."* Na de code zijn de VM's en de pool weg.
+7. **Verwijderen**: *"Verwijder <id>."* Na de code zijn de VM's weg; de pool `infra-agent` blijft.
 
 ## Statussen
 
@@ -449,12 +492,14 @@ stateDiagram-v2
   destroying --> destroy_failed
 ```
 
+Zolang de status `applying` is, toont het veld `fase` wat er gebeurt: ISO downloaden, VM's aanmaken of besturingssysteem installeren.
+
 De configuratie door Ansible heeft een eigen status (`get_configure_status`): `running`, `ok` of `failed`, met per VM het IP-adres en de eventuele fouten.
 
 ## Beveiliging
 
 - **Menselijke goedkeuring is technisch afgedwongen.** infra-tf voert `apply` of `destroy` alleen uit met een geldige code voor exact dat plan (sha256 van het planbestand). De code gaat per mail naar de goedkeurders en komt nooit in een antwoord aan de agent.
-- **Grenzen** worden in infra-tf afgedwongen: toegestane nodes, storages, templates en rollen, maximum vCPU, RAM, disk en aantal VM's, totaal geheugen en einddatum. OpenTofu (`variables.tf`) en ansible-mcp controleren opnieuw.
+- **Grenzen** worden in infra-tf afgedwongen: toegestane nodes, storages, images, templates en rollen, maximum vCPU, RAM, disk en aantal VM's, totaal geheugen en einddatum. OpenTofu (`variables.tf`) en ansible-mcp controleren opnieuw.
 - **De agent geeft alleen een `deployment_id` aan ansible-mcp.** ansible-mcp haalt VM's, rollen en gebruikers zelf op bij infra-tf en valideert ze. Ansible configureert alleen VM's waarvan de naam en de tags `infra-agent` en `<id>` kloppen; die controle loopt via proxmox-mcp.
 - **Geheimen**:
   - het Proxmox-API-token staat alleen op de OpenTofu-VM (`proxmox.env`);
@@ -481,6 +526,13 @@ De configuratie door Ansible heeft een eigen status (`get_configure_status`): `r
 
 **Apply mislukt (`apply_failed`)**: lees `last_error` (ook via de agent: "status van <id>"). Los de oorzaak op, bijvoorbeeld Proxmox-rechten, ruimte of een template zonder guest agent. Vraag de agent daarna hetzelfde opnieuw aan te maken: OpenTofu maakt alleen aan wat nog ontbreekt. Of ruim op via "verwijder <id>".
 
+**Een installatie blijft hangen of stopt**: open in Proxmox de console van de VM. Daar staat de vraag of fout van de installer. Veelvoorkomende oorzaken: geen DHCP of geen internet in het VLAN. Herstel dat en kies:
+
+- *"verwijder <id>"* en opnieuw beginnen;
+- of hetzelfde opnieuw aanvragen. Staat de VM uit, dan start OpenTofu ze na goedkeuring weer en begint de installer opnieuw.
+
+**ISO's opruimen**: na een nieuwe SSH-sleutel of nieuwe antwoorden maakt infra-tf een nieuwe ISO. De oude blijft op `infra-iso` staan, want bestaande VM's verwijzen ernaar. Verwijder ze in Proxmox als geen enkele VM ze nog gebruikt.
+
 **Configuratie mislukt**: vraag de agent opnieuw *"configureer <id>"*. Dat is veilig, want de playbooks zijn idempotent.
 
 **ansible-mcp: `can't cd to /opt/infra-agent/ansible` of `Permission denied`**: de map `ansible/` is gemount vanaf de host en houdt de rechten van de host. De container draait als uid 10001 en moet de bestanden dus als "andere gebruiker" kunnen lezen. Herstel dat vanuit `n8n-vm/`; herstarten is niet nodig:
@@ -505,7 +557,9 @@ chmod -R o+rX ../ansible && chmod o+r mcpservers.json
 
 Start de container niet, kijk dan of `http.mjs` nog past bij de nieuwe versie: het importeert `setupRegistry` en `serverInstructions` uit `dist/servers/registry/index.js`.
 
-**infra-tf herstart tijdens een apply**: de status wordt `apply_failed` of `destroy_failed`. Maak een nieuw plan (aanmaken of verwijderen). OpenTofu leest de state en gaat verder waar het gebleven was.
+**infra-tf herstart tijdens een installatie**: de VM's installeren zichzelf gewoon verder en infra-tf volgt ze na de start weer op.
+
+**infra-tf herstart tijdens een apply** (bij het downloaden of aanmaken): de status wordt `apply_failed` of `destroy_failed`. Maak een nieuw plan (aanmaken of verwijderen). OpenTofu leest de state en gaat verder waar het gebleven was.
 
 **Token roteren**:
 
@@ -571,7 +625,7 @@ Getest op 18 december 2026, in Docker, met OpenTofu 1.13.12, bpg/proxmox 0.126.0
 
 - `setup.sh` draait twee keer na elkaar zonder fouten op Debian 12 en 13 en laat de eigen configuratie ongemoeid (`systemctl` was nagebootst).
 - `tofu fmt`, `init` en `validate` slagen met de provider uit de OpenTofu Registry.
-- `plan_deployment` voor 2 VM's geeft +3 resources. Een ongeldige spec, een foute code en een ongeldig Bearer-token worden geweigerd.
+- `plan_deployment` voor 2 VM's geeft +2 resources. Een ongeldige spec, een foute code en een ongeldig Bearer-token worden geweigerd.
 - Zonder bereikbare Proxmox wordt de status `apply_failed`, met een duidelijke fout.
 - `plan_destroy` en `discard_plan` werken, en de goedkeuring per e-mail ook (met een nagebootste mailserver).
 
@@ -583,13 +637,25 @@ Deployments zijn met echte Terraform aangemaakt tegen een nagebootste Proxmox-AP
 - werken plannen, toepassen, uitbreiden van 2 naar 3 VM's en verwijderen op de bestaande state;
 - wordt een open Terraform-plan geweigerd, zonder dat de status van de deployment verandert.
 
-**Eerder getest, met de Terraform-versie**
+**De hele keten op een echte Proxmox VE 9.3**
 
-De keten van ansible-mcp: deployment ophalen bij infra-tf, `ansible.mcp` naar een nagebootste proxmox-mcp, en daarna via SSH naar een Debian-test-VM. Die code is bij de overstap niet veranderd; alleen de syntax van de playbooks is opnieuw gecontroleerd.
+Met de [snelstart](snelstart/README.md), Proxmox in een container en alleen de minimale rechten uit [stap 1](#1-proxmox). Het taalmodel was nagebootst; de rest was echt. Via de n8n-chat:
+
+- las de agent capaciteit, templates, rollen en bridges via alle vier de MCP-servers;
+- werd een foute goedkeuringscode geweigerd, en maakte de juiste code de VM aan in de pool `infra-agent`;
+- configureerde Ansible de VM (`base`, gebruiker met SSH-key en sudo, `webserver` met PHP) en nam het de snapshot `baseline`;
+- verwijderde een tweede goedkeuring de VM weer.
+
+**VM's vanaf een ISO**, op dezelfde Proxmox en met het beperkte token
+
+- Een ISO met een verkeerde controlesom wordt geweigerd. De aangepaste ISO start vanzelf op en de Debian-installer begint zonder vragen. Voor deze test is de kleine netboot-installer van Debian gebruikt.
+- Het token kan ISO's plaatsen op `infra-iso` en krijgt op de gewone opslag een 403.
+- Aanmaken en verwijderen werkt. Een installatie die stopt, geeft `apply_failed` met een duidelijke melding.
+- Een bestaande VM die van een template komt, verandert niet door de nieuwe versie.
 
 **Nog niet getest**
 
-- **Een echte Proxmox:** klonen, de guest agent, het CA-certificaat en de exacte rechten van `InfraProvisioner` in jouw PVE-versie.
-- **De hele chat met een echt taalmodel:** of het de tools in de juiste volgorde gebruikt.
-- **De systemd-dienst zelf** en een echte mailserver.
-- **De Ansible-rollen tot het einde:** de testcontainer had geen systemd, dus `timedatectl` en de diensten zijn niet getest.
+- **Een volledige installatie vanaf een ISO**, van Debian en van Linux Mint, en de configuratie door Ansible daarna. Voor Mint zijn de antwoorden gecontroleerd met de broncode van de installer op de ISO.
+- **Een echt taalmodel:** of het de tools in de juiste volgorde gebruikt.
+- **Proxmox VE 8**, een cluster met meerdere nodes, en andere storages dan `dir`.
+- **Een echte mailserver** en de rol `docker`.

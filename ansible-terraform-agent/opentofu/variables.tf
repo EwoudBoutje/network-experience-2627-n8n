@@ -7,15 +7,15 @@
 #   "schema_version": 1,
 #   "deployment_id": "webshop-test",
 #   "proxmox": { "node": "pve1", "storage": "local-lvm", "bridge": "vmbr1",
-#                "vlan": 120, "pool": "deploy-webshop-test" },
+#                "vlan": 120, "pool": "infra-agent" },
 #   "vms": [
-#     { "key": "web01", "vmid": 5000, "template_vmid": 9000, "cpu": 2, "memory_mb": 2048, "disk_gb": 20 },
+#     { "key": "web01", "vmid": 5000, "iso_file_id": "infra-iso:iso/infra-debian-13-0123456789.iso", "cpu": 2, "memory_mb": 2048, "disk_gb": 20 },
 #     { "key": "db01",  "vmid": 5001, "template_vmid": 9000, "cpu": 2, "memory_mb": 4096, "disk_gb": 40 }
 #   ]
 # }
 #
 # De grenzen hieronder zijn de harde ondergrens van wat technisch toegelaten is.
-# Strengere grenzen (quota) staan in de n8n-node "Configuratie".
+# Strengere grenzen (quota) staan in /etc/infra-agent/config.env op de OpenTofu-VM.
 
 variable "deployment_spec_json" {
   description = "Deployment-spec als JSON-string (gegenereerd door n8n)."
@@ -37,11 +37,8 @@ variable "deployment_spec_json" {
   }
 
   validation {
-    condition = try(
-      jsondecode(var.deployment_spec_json).proxmox.pool == "deploy-${jsondecode(var.deployment_spec_json).deployment_id}",
-      false
-    )
-    error_message = "De pool moet exact deploy-<deployment_id> heten."
+    condition     = can(regex("^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+){0,2}$", jsondecode(var.deployment_spec_json).proxmox.pool))
+    error_message = "proxmox.pool moet de naam van een bestaande Proxmox-pool zijn."
   }
 
   validation {
@@ -59,14 +56,16 @@ variable "deployment_spec_json" {
         for vm in jsondecode(var.deployment_spec_json).vms :
         can(regex("^[a-z][a-z0-9]{0,11}[0-9]{2}$", vm.key)) &&
         vm.vmid >= 5000 && vm.vmid <= 5999 &&
-        vm.template_vmid >= 100 &&
+        (try(vm.template_vmid, null) != null) != (try(vm.iso_file_id, null) != null) &&
+        (try(vm.template_vmid, null) == null || try(vm.template_vmid >= 100, false)) &&
+        (try(vm.iso_file_id, null) == null || can(regex("^[A-Za-z0-9._-]+:iso/infra-[a-z0-9.-]+\\.iso$", vm.iso_file_id))) &&
         vm.cpu >= 1 && vm.cpu <= 16 &&
         vm.memory_mb >= 512 && vm.memory_mb <= 65536 &&
         vm.disk_gb >= 4 && vm.disk_gb <= 1000
       ]),
       false
     )
-    error_message = "Elke VM heeft een sleutel zoals web01, een VMID 5000-5999, een template en cpu 1-16, memory_mb 512-65536, disk_gb 4-1000."
+    error_message = "Elke VM heeft een sleutel zoals web01, een VMID 5000-5999, een template of een ISO (niet allebei) en cpu 1-16, memory_mb 512-65536, disk_gb 4-1000."
   }
 
   validation {
@@ -80,7 +79,7 @@ variable "deployment_spec_json" {
 }
 
 variable "admin_username" {
-  description = "Cloud-init-gebruiker waarmee Ansible inlogt (geen eindgebruiker)."
+  description = "Gebruiker waarmee Ansible inlogt (geen eindgebruiker). Moet gelijk zijn aan ADMIN_USER in infra_iso.py."
   type        = string
   default     = "infraadmin"
 }
