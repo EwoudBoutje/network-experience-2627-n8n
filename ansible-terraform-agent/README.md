@@ -262,14 +262,18 @@ pveum role add InfraProvisioner -privs "VM.Allocate VM.Clone VM.Audit VM.PowerMg
 pveum user add opentofu@pve --comment "infra-agent"
 pveum user token add opentofu@pve infra --privsep 1      # noteer het secret
 for path in /pool /vms/9000 /storage/local-lvm /sdn/zones/localnetwork /nodes/pve1; do
-  pveum aclmod "$path" -token 'opentofu@pve!infra' -role InfraProvisioner
+  pveum acl modify "$path" -user opentofu@pve -role InfraProvisioner
+  pveum acl modify "$path" -token 'opentofu@pve!infra' -role InfraProvisioner
 done
+pveum user token permissions opentofu@pve infra          # mag niet leeg zijn
 ```
 
+- Beide regels zijn nodig: met `--privsep 1` krijgt een token alleen de rechten die ook de gebruiker erachter heeft.
+- Pas `pve1`, `local-lvm`, `9000` en `vmbr1` aan je eigen omgeving aan. Ze moeten overeenkomen met `config.env` op de OpenTofu-VM.
 - Op **PVE 8** bestaat `VM.GuestAgent.Audit` niet; gebruik daar `VM.Monitor`.
-- Test de rechten eerst met één kleine deployment. Rechten van het token bekijk je met `pveum user token permissions opentofu@pve infra`.
+- Test de rechten eerst met één kleine deployment.
 
-**proxmox-mcp-token uitbreiden.** ansible-mcp neemt via proxmox-mcp een snapshot en leest IP-adressen. Geef het token van proxmox-mcp op `/pool` daarom ook `VM.Snapshot`, `VM.Audit` en `VM.GuestAgent.Audit` (op PVE 8: `VM.Monitor`).
+**proxmox-mcp-token uitbreiden.** ansible-mcp neemt via proxmox-mcp een snapshot en leest IP-adressen. Geef het token van proxmox-mcp op `/pool` daarom ook `VM.Snapshot`, `VM.Audit` en `VM.GuestAgent.Audit` (op PVE 8: `VM.Monitor`). Heeft dat token gescheiden rechten, geef ze dan ook aan de gebruiker erachter.
 
 ### 2. Sleutels maken (op de n8n-VM)
 
