@@ -1,428 +1,248 @@
-# Network Experience 2026–2027 – n8n Automation
+# Network Experience 2627 - n8n
 
-Dit project bevat verschillende automatiseringen die gebouwd zijn met **n8n**. De workflows maken gebruik van AI-agents, MCP-servers en externe diensten.
+Deze repository bevat een n8n-automatiseringsomgeving en meerdere werkende of experimentele workflows voor:
 
-Het project bestaat uit een centrale n8n-installatie en verschillende afzonderlijke automatiseringen.
+- Minecraft-dashboard, whitelist en RCON/MCP;
+- Proxmox-dashboard en beheerchat;
+- Trello- en GitHub-tools;
+- infrastructuurprovisioning met Terraform en Ansible;
+- een centrale n8n-stack met PostgreSQL, SearXNG en een n8n-sandbox.
 
-## Inhoud
+De repository is een projectomgeving, geen kant-en-klare productie-installatie. Controleer credentials, netwerken, databaseschema's en beveiligingsinstellingen voordat je een workflow gebruikt.
 
-- [Network Experience 2026–2027 – n8n Automation](#network-experience-20262027--n8n-automation)
-  - [Inhoud](#inhoud)
-  - [Projectoverzicht](#projectoverzicht)
-  - [Projectstructuur](#projectstructuur)
-  - [Benodigdheden](#benodigdheden)
-  - [Installatie](#installatie)
-    - [1. Docker installeren](#1-docker-installeren)
-    - [2. Repository clonen](#2-repository-clonen)
-    - [3. Environment variables configureren](#3-environment-variables-configureren)
-    - [4. De centrale omgeving starten](#4-de-centrale-omgeving-starten)
-  - [n8n starten](#n8n-starten)
-  - [Workflows importeren](#workflows-importeren)
-  - [Configuratie en IP-adressen](#configuratie-en-ip-adressen)
-    - [Waar moet je dit aanpassen?](#waar-moet-je-dit-aanpassen)
-  - [Credentials en beveiliging](#credentials-en-beveiliging)
-  - [Documentatie per onderdeel](#documentatie-per-onderdeel)
-    - [Minecraft Dashboard](#minecraft-dashboard)
-  - [Minecraft Whitelist Portal](#minecraft-whitelist-portal)
-    - [Trello](#trello)
-    - [Proxmox Agent Dashboard](#proxmox-agent-dashboard)
-    - [Proxmox MCP Workshop](#proxmox-mcp-workshop)
-  - [Beheer](#beheer)
-    - [Containers bekijken](#containers-bekijken)
-    - [Logs bekijken](#logs-bekijken)
-    - [Containers opnieuw starten](#containers-opnieuw-starten)
-    - [Omgeving stoppen](#omgeving-stoppen)
-  - [Back-ups](#back-ups)
-  - [Bekende aandachtspunten](#bekende-aandachtspunten)
+## Snelstart
 
----
+### 1. Vereisten
 
-## Projectoverzicht
+Gebruik een Debian 12- of 13-VM met Docker Compose. Een VM is aanbevolen; een LXC-container is voor de n8n-sandbox niet geschikt.
 
-De centrale omgeving bestaat uit n8n, PostgreSQL, SearXNG en de AI Sandbox.
+Minimaal voor de centrale stack:
 
-De verschillende workflows kunnen externe diensten aanspreken via MCP-servers.
+| Onderdeel | Advies |
+|---|---:|
+| CPU | 2 vCPU |
+| RAM | 4 GB |
+| Schijf | 32 GB |
+| Netwerk | Gebruik een vast LAN-IP |
 
-| Onderdeel | Functie |
-|---|---|
-| n8n | Uitvoeren en beheren van workflows |
-| PostgreSQL | Database voor n8n |
-| SearXNG | Zoekmachine voor AI-agents |
-| AI Sandbox | Afgeschermde omgeving voor bepaalde AI-acties |
-| Minecraft MCP | Communicatie met de Minecraft-omgeving |
-| Proxmox MCP | Communicatie met Proxmox |
-| Trello MCP | Integratie met Trello |
+### 2. Installeer Docker
 
-## Projectstructuur
-
-```text
-network-experience-2627-n8n/
-│
-├── compose.yml
-├── .env.example
-├── .gitignore
-├── README.md
-├── opdracht.md
-├── searxng-settings.yml
-│
-├── step1_n8n_installation
-├── step2_instructions_mcp_client.md
-│
-├── minecraft-whitelist-schema.sql
-│
-├── Minecraft_dashboard/
-│   ├── README.md
-│   ├── Minecraft_Whitelist.json
-│   ├── Minecraft_Whitelist_Portal/
-│   │   ├── README.md
-│   │   └── workflow.json
-│   └── minecraft-mcp/
-│       ├── compose.yaml
-│       ├── Dockerfile
-│       └── server.py
-│
-├── Trello/
-│   ├── README.md
-│   └── workflow.json
-│
-├── Proxmox_agent_dashboard/
-│   ├── README.md
-│   └── workflow.json
-│
-└── workshop-proxmox-agent/
-    ├── Stap1.md
-    ├── Stap2.md
-    ├── Stap3.md
-    ├── Stap4.md
-    ├── Stap5.md
-    └── Stap6.md
-```
-
-## Benodigdheden
-
-Voor de installatie heb je het volgende nodig:
-
-- Een Debian 13 VM.
-- Docker Engine.
-- Docker Compose-plugin.
-- Git.
-- Een werkende netwerkverbinding.
-- Een n8n-account.
-- De nodige API-credentials voor de workflows die je wilt gebruiken.
-
-De benodigde resources zijn afhankelijk van het aantal actieve workflows en de gebruikte AI-modellen.
-
-## Installatie
-
-### 1. Docker installeren
-
-Werk Debian eerst bij:
+Op Debian:
 
 ```bash
 sudo apt update
-sudo apt upgrade -y
+sudo apt install -y ca-certificates curl openssl
 ```
 
-Installeer Docker volgens de officiële documentatie:
-
-https://docs.docker.com/engine/install/debian/
-
-Controleer de installatie:
+Volg vervolgens de officiële Docker-installatie voor Debian. Controleer de installatie:
 
 ```bash
-docker --version
-docker compose version
+sudo docker version
+sudo docker compose version
 ```
 
-### 2. Repository clonen
+### 3. Start de centrale stack
 
-```bash
-git clone https://github.com/EwoudBoutje/network-experience-2627-n8n.git
-cd network-experience-2627-n8n
-```
-
-### 3. Environment variables configureren
-
-Maak een eigen `.env`-bestand op basis van het voorbeeld:
+Vanaf de repositorymap:
 
 ```bash
 cp .env.example .env
 nano .env
 ```
 
-Vul de nodige waarden in.
-
-**Belangrijk:**
-
-- Gebruik eigen wachtwoorden, tokens en encryption keys.
-- Deel je `.env`-bestand nooit via GitHub.
-- Gebruik niet zomaar de voorbeeldwaarden voor een echte installatie.
-
-### 4. De centrale omgeving starten
-
-Start de Docker-containers:
+Vervang alle voorbeeldwaarden door sterke, eigen geheimen. Maak bijvoorbeeld:
 
 ```bash
-docker compose up -d
+openssl rand -hex 32
 ```
 
-Controleer de status:
+Start daarna:
 
 ```bash
-docker compose ps
+sudo docker compose config
+sudo docker compose up -d
+sudo docker compose ps
 ```
 
-Bekijk indien nodig de logs:
+Let op:
+
+- `.env` bevat echte geheimen en moet **niet** in Git worden geplaatst.
+- Bewaar `N8N_ENCRYPTION_KEY` apart. Zonder dezelfde sleutel kun je opgeslagen n8n-credentials niet herstellen.
+- In de huidige [compose.yml](compose.yml) is n8n alleen gebonden aan `127.0.0.1:5679`. Gebruik voor toegang een SSH-tunnel of pas de poort en bind-adres bewust aan.
+- Gebruik `docker compose down -v` niet: hiermee worden ook de n8n- en databasevolumes verwijderd.
+
+Voor een SSH-tunnel:
 
 ```bash
-docker compose logs -f
+ssh -L 5679:127.0.0.1:5679 <gebruiker>@<VM-IP>
 ```
 
-## n8n starten
-
-Open n8n via:
+Open daarna op je laptop:
 
 ```text
-http://<IP-ADRES-VAN-DE-VM>:5678
+http://localhost:5679
 ```
 
-Bij de eerste start moet je een owner-account aanmaken.
+## Centrale configuratie
 
-Daarna kan je workflows importeren en de nodige credentials configureren.
+### Services
 
-## Workflows importeren
+| Service | Doel |
+|---|---|
+| `n8n` | Workfloweditor en uitvoeringsengine |
+| `postgres` | PostgreSQL-database voor n8n |
+| `runners` | Externe taakuitvoering voor Code-nodes |
+| `searxng` | Zoekservice voor workflows en AI |
+| `sandbox-certs` | Maakt eenmalig sandboxcertificaten aan |
+| `sandbox-api` | API voor de n8n-sandbox |
+| `sandbox-runner-1` | Voert sandboxtaken uit met Docker-in-Docker |
 
-De workflows worden als JSON-bestanden bijgehouden in deze repository.
+Het bestand [.env.example](.env.example) bevat de basisvariabelen voor database, n8n, runners en SearXNG. De sandboxvariabelen die worden verwacht door [compose.yml](compose.yml), zoals de sandbox API- en runner-tokens, moeten ook expliciet worden gecontroleerd en ingevuld voordat de volledige stack wordt gebruikt.
 
-Om een workflow te importeren:
+### Handige commando's
+
+```bash
+# Status en logs
+sudo docker compose ps
+sudo docker compose logs -f
+sudo docker compose logs -f n8n
+
+# Starten, stoppen en wijzigingen toepassen
+sudo docker compose up -d
+sudo docker compose stop
+sudo docker compose down
+
+# Alleen containers en images bijwerken
+sudo docker compose pull
+sudo docker compose up -d
+```
+
+## Workflows in deze repository
+
+Workflows staan als JSON-export in `n8n-workflows/` en worden ook per onderwerp gedocumenteerd.
+
+| Onderdeel | Locatie | Status / gebruik |
+|---|---|---|
+| Minecraft-dashboard en whitelist | [Minecraft_dashboard/README.md](Minecraft_dashboard/README.md) | MCP/RCON-, Pterodactyl-, dashboard- en whitelistworkflow |
+| Minecraft MCP-server | [Minecraft_dashboard/minecraft-mcp/compose.yaml](Minecraft_dashboard/minecraft-mcp/compose.yaml) | Lokale MCP-server voor Minecraft-consolecommando's |
+| Proxmox-agent en dashboard | [Proxmox_agent_dashboard/README.md](Proxmox_agent_dashboard/README.md) | Proxmox-chatagent en VM-dashboard |
+| Live Proxmox-dashboard | [Proxmox_agent_dashboard/proxmox-dashboard-live/README.md](Proxmox_agent_dashboard/proxmox-dashboard-live/README.md) | JWT-, live-data- en dashboardvariant |
+| Trello en GitHub | [Trello/README.md](Trello/README.md) | Chatagent met MCP-registrytools |
+| Terraform en Ansible | [ansible-terraform-agent/README.md](ansible-terraform-agent/README.md) | Proefopzet voor VM-provisioning en menselijke goedkeuring |
+| Geavanceerde workshop | [workshop-proxmox-agent/Stap1.md](workshop-proxmox-agent/Stap1.md) | Stapsgewijze installatie van ProxmoxMCP-Plus |
+| Templates | [templates/README.md](templates/README.md) | Nog niet geïmplementeerde voorbeelden |
+
+De volledige JSON-exports staan onder [n8n-workflows/](n8n-workflows/).
+
+### Een workflow toevoegen
 
 1. Open n8n.
-2. Ga naar **Overview** of **Workflows**.
-3. Kies de optie om een workflow te importeren.
-4. Selecteer het juiste JSON-bestand.
-5. Controleer de configuratie van de nodes.
-6. Stel de vereiste credentials in.
-7. Test de workflow voordat je deze activeert.
+2. Kies **Import from File**.
+3. Selecteer het gewenste JSON-bestand.
+4. Controleer alle nodes en vervang credentialverwijzingen door eigen credentials.
+5. Vul hosts, API-URL's, databasegegevens en toegestane tools aan.
+6. Test eerst in een testomgeving.
+7. Controleer foutpaden en activeer/publiceer pas daarna.
 
-De workflowbestanden zijn exports. Ze bevatten niet automatisch alle benodigde API-credentials, externe configuratie of actieve verbindingen.
+Exporteer workflows zonder productiesecrets. Credential-ID's kunnen in een export blijven staan, maar de geheime waarden horen daar niet in.
 
-Een geïmporteerde workflow moet dus eerst gecontroleerd en geconfigureerd worden.
+## Belangrijke bestanden
 
-## Configuratie en IP-adressen
-
-Sommige workflows moeten verbinding maken met diensten op een ander systeem.
-
-IP-adressen en URL's kunnen verschillen per installatie. Daarom zijn enkele adressen in de Minecraft-workflow vervangen door placeholders.
-
-Vervang deze placeholders door de adressen van je eigen omgeving.
-
-| Placeholder | Betekenis |
+| Bestand/map | Beschrijving |
 |---|---|
-| `PTERODACTYL_HOST` | Hostname of IP-adres van de Pterodactyl-server |
-| `N8N_HOST` | Hostname of IP-adres waarop n8n bereikbaar is |
+| [compose.yml](compose.yml) | Centrale Docker Compose-stack |
+| [.env.example](.env.example) | Voorbeeld van centrale omgevingsvariabelen |
+| [searxng-settings.yml](searxng-settings.yml) | HTML- en JSON-instellingen voor SearXNG |
+| [minecraft-whitelist-schema.sql](minecraft-whitelist-schema.sql) | PostgreSQL-schema voor de Minecraft-whitelist |
+| [opdracht.md](opdracht.md) | Projectopdracht, eisen en acceptatietests |
+| [n8n-workflows/](n8n-workflows/) | Workflowexports per onderwerp |
+| [step1_n8n_installation](step1_n8n_installation) | Oudere, eenvoudige basisinstallatie van n8n |
+| [step2_instructions_mcp_client.md](step2_instructions_mcp_client.md) | Voorbeeld voor n8n en Minecraft-MCP |
 
-### Waar moet je dit aanpassen?
+## Database en Minecraft
 
-Open na het importeren de workflow **Minecraft Whitelist**.
+Het bestand [minecraft-whitelist-schema.sql](minecraft-whitelist-schema.sql) maakt het basisschema in de PostgreSQL-database. Controleer eerst databasegebruikers, rollen en doeldatabase.
 
-Zoek de betreffende HTTP Request- en URL-configuraties en vervang:
+Het huidige schema en bepaalde Minecraft-workflowexports zijn niet volledig gelijk aan elkaar. De echte wijzigingen in `invites`, `registrations` en de portal moeten daarom eerst in een testdatabase worden vergeleken. Controleer daarnaast altijd:
 
-```text
-http://PTERODACTYL_HOST
-```
+- PostgreSQL-schema-eigenaar;
+- ingevulde `search_path`;
+- toegangsrechten voor n8n;
+- toevoeging van `pgcrypto` wanneer `gen_random_bytes` of `digest` wordt gebruikt;
+- uitschakeling van destructieve testnodes;
+- geen echte registraties verwijderen tijdens tests.
 
-door bijvoorbeeld:
+## Beveiliging
 
-```text
-http://192.168.1.100
-```
+### Basisregels
 
-Vervang ook:
+- Gebruik HTTPS/reverse proxy voor n8n buiten een vertrouwd lokaal netwerk.
+- Stel geen beheerpoorten publiek open.
+- Gebruik verschillende accounts voor beheer en uitvoering.
+- Bewaar API-, RCON-, database- en MCP-geheimen buiten Git.
+- Geef API-tokens alleen leesrechten die nodig zijn.
+- Gebruik menselijke goedkeuring voor acties met impact.
+- Voer destructieve acties alleen uit op een goedgekeurde testomgeving.
+- Test dubbele gebeurtenissen en controleer idempotentie.
+- Beperk retries en stel een time-out in op externe HTTP- en MCP-aanroepen.
+- Log geen persoonsgegevens, credentials of volledige tokens.
 
-```text
-http://N8N_HOST:5678
-```
+### MCP en externe systemen
 
-door bijvoorbeeld:
+Een MCP-tool of AI-resultaat is geen bevestiging dat een externe actie geslaagd is. Controleer serverresponsen en registreer:
 
-```text
-http://192.168.1.50:5678
-```
+- wie de actie heeft gevraagd;
+- welke workflow en tool zijn uitgevoerd;
+- welke doelidentiteit of VM is geraakt;
+- of de actie definitief geslaagd, mislukt of onzeker is.
 
-Gebruik uiteraard de adressen van je eigen omgeving.
+MCP-tools die RCON of Proxmox kunnen wijzigen, mogen alleen in een vertrouwde omgeving worden aangeboden.
 
-**Let op:** vervang alleen de hostname of het IP-adres. De bestaande `http://` en eventuele poort moeten behouden blijven.
+## Back-up
 
-Controleer daarnaast de MCP-endpoints. De standaard Minecraft MCP-configuratie gebruikt:
+Een minimale back-up bevat:
 
-```text
-http://minecraft-mcp:8000
-```
+- PostgreSQL-database;
+- n8n-workflowexports zonder credentials;
+- `N8N_ENCRYPTION_KEY`;
+- MCP-, API- en databaseconfiguratie zonder geheime waarden;
+- een herstelprocedure.
 
-De Proxmox MCP-configuratie gebruikt:
-
-```text
-http://proxmox-mcp:8000/mcp
-```
-
-Deze Docker-servicenamen werken alleen wanneer de betrokken containers op een gedeeld Docker-netwerk zitten.
-
-## Credentials en beveiliging
-
-De workflows kunnen verbinding maken met externe diensten zoals:
-
-- OpenAI of een andere AI-provider.
-- Trello.
-- GitHub.
-- Proxmox.
-- Pterodactyl.
-
-Configureer de benodigde credentials via **Credentials** in n8n.
-
-Gebruik geen API-tokens, wachtwoorden of andere geheimen rechtstreeks in workflowbestanden.
-
-De workflowbestanden in GitHub bevatten configuratie, maar je moet zelf de nodige credentials aanmaken en koppelen.
-
-## Documentatie per onderdeel
-
-Elk onderdeel heeft een eigen README met de specifieke installatie- en configuratiestappen.
-
-### Minecraft Dashboard
-
-[Minecraft Dashboard – README.md](Minecraft_dashboard/README.md)
-
-Bevat onder andere:
-
-- Importeren en configureren van de Minecraft-workflow.
-- Installatie van de Minecraft MCP-server.
-- Docker-configuratie.
-- Configuratie van de Pterodactyl-verbinding.
-- Minecraft Whitelist-database en SQL-schema.
-- Testen van de workflow.
-
-De SQL-configuratie staat in:
-
-```text
-minecraft-whitelist-schema.sql
-```
-
-Controleer vóór het uitvoeren van dit bestand of de juiste database en databasegebruiker bestaan.
-
-De Minecraft MCP-server staat in:
-
-```text
-Minecraft_dashboard/minecraft-mcp/
-```
-
-De MCP-server moet bereikbaar zijn vanuit n8n. Zorg daarom dat beide containers op een gedeeld Docker-netwerk zitten.
-
-### Minecraft Whitelist Portal
-
-[Minecraft Whitelist Portal – README.md](Minecraft_dashboard/Minecraft_Whitelist_Portal/README.md)
-
-De aparte portal laat studenten via Authentik aanmelden met hun schoolaccount en hun Minecraft Java-gebruikersnaam registreren. De registratie wordt gekoppeld aan het R-nummer en opgeslagen in PostgreSQL.
-
-De workflow staat in:
-
-`Minecraft_dashboard/Minecraft_Whitelist_Portal/workflow.json`
-
-De workflow ondersteunt het vervangen van gebruikersnamen en een automatische semesterreset op 1 februari en 1 september. Raadpleeg de aparte README voor installatie, Authentik, Pterodactyl en beveiliging.
-
-### Trello
-
-[Trello – README.md](Trello/README.md)
-
-Bevat onder andere:
-
-- Importeren van de Trello-workflow.
-- Trello MCP-configuratie.
-- Aanmaken van Trello-credentials.
-- GitHub MCP-configuratie.
-- Testen van de AI-agent.
-
-De workflow gebruikt externe MCP-integraties. Controleer of deze servers beschikbaar zijn en of de juiste credentials gekoppeld zijn.
-
-### Proxmox Agent Dashboard
-
-[Proxmox Agent Dashboard – README.md](Proxmox_agent_dashboard/README.md)
-
-Bevat onder andere:
-
-- Importeren van de Proxmox-workflow.
-- Installatie en configuratie van de Proxmox MCP-server.
-- Docker-netwerkconfiguratie.
-- Dashboard-webhook.
-- Basic Authentication.
-- Testen van de VM-informatie.
-
-De Proxmox MCP-server moet bereikbaar zijn vanuit n8n. De standaardconfiguratie gebruikt het endpoint:
-
-```text
-http://proxmox-mcp:8000/mcp
-```
-
-### Proxmox MCP Workshop
-
-De afzonderlijke workshopstappen vind je in:
-
-[Workshop Proxmox Agent](workshop-proxmox-agent/)
-
-Deze map bevat de installatie- en configuratiestappen van de Proxmox Agent.
-
-## Beheer
-
-### Containers bekijken
+Maak een PostgreSQL-back-up:
 
 ```bash
-docker compose ps
+sudo docker compose exec -T postgres \
+  sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' \
+  > "backup-$(date +%F).sql"
 ```
 
-### Logs bekijken
+Test herstel altijd in een aparte database of instantie. Gebruik bij een restore dezelfde `N8N_ENCRYPTION_KEY` als op het moment van de back-up.
 
-```bash
-docker compose logs -f
-```
+## Problemen oplossen
 
-### Containers opnieuw starten
+| Probleem | Controle |
+|---|---|
+| n8n is niet bereikbaar op poort 5678 | De huidige stack bindt op loopbackpoort 5679: `127.0.0.1:5679`; controleer met `docker compose ps` |
+| Secure-cookie waarschuwing | Gebruik HTTPS of een SSH-tunnel naar localhost |
+| PostgreSQL is niet healthy | Controleer `.env`, Docker-volumes en `docker compose logs postgres` |
+| Sandbox start niet | Controleer alle sandbox-variabelen, de n8n-sandboxversie en logs van `sandbox-certs` en `sandbox-api` |
+| Docker kan de sandbox niet starten | Controleer of Docker op een VM draait en niet in een beperkte LXC-container |
+| MCP-tool geeft 401 | Controleer het Bearer-token, de MCP-credential en de MCP-serverconfiguratie |
+| MCP-service is niet bereikbaar | Controleer Docker-netwerk, servicenaam, poort en containerlogs |
+| Restore toont ongebruikte credentials | Gebruik dezelfde `N8N_ENCRYPTION_KEY` als in de oorspronkelijke installatie |
+| Gegevens verdwijnen na restart | Gebruik geen `down -v`; controleer of de Docker-volumes bestaan |
 
-```bash
-docker compose restart
-```
+## Voor productie gereed
 
-### Omgeving stoppen
+Een installatie is pas klaar wanneer de volgende punten aantoonbaar zijn:
 
-```bash
-docker compose down
-```
-
-Dit verwijdert de containers en het netwerk van deze Compose-stack, maar verwijdert normaal gezien niet de volumes.
-
-**Gebruik geen `docker compose down -v` tenzij je bewust ook de volumes en opgeslagen gegevens wilt verwijderen.**
-
-## Back-ups
-
-Maak regelmatig een back-up van:
-
-- De PostgreSQL-database.
-- De `.env`-configuratie.
-- De workflow-exports.
-- De configuratiebestanden van de MCP-servers.
-
-Bewaar back-ups op een veilige locatie en controleer of ze effectief teruggezet kunnen worden.
-
-## Bekende aandachtspunten
-
-- Een geïmporteerde workflow is niet automatisch klaar voor gebruik.
-- Credentials moeten na het importeren opnieuw ingesteld of gekoppeld worden.
-- IP-adressen en URL's moeten aangepast worden aan de eigen omgeving.
-- De Minecraft MCP-server en n8n moeten op een gedeeld Docker-netwerk kunnen communiceren.
-- De Proxmox MCP-server moet bereikbaar zijn vanuit n8n.
-- De Trello- en Proxmox-workflows moeten eerst getest worden voordat ze geactiveerd worden.
-- Een succesvolle Docker-start betekent niet automatisch dat alle workflows correct werken.
-- Controleer na het importeren of alle gebruikte MCP-servers beschikbaar zijn.
-
----
-
-**Repository:**
-
-https://github.com/EwoudBoutje/network-experience-2627-n8n
+- [ ] n8n is afgeschermd en gebruikt HTTPS;
+- [ ] PostgreSQL is ondersteund en geback-upt;
+- [ ] de encryptiesleutel staat veilig in een vault;
+- [ ] beheer- en uitvoeringsgebruikers zijn gescheiden;
+- [ ] credentials staan niet in Git;
+- [ ] workflows hebben begrensde retries en foutafhandeling;
+- [ ] destructieve acties vragen menselijke goedkeuring;
+- [ ] workflowexports zijn schoon en bijgehouden;
+- [ ] een database- en configuratierecovery is getest;
+- [ ] logs, monitoring en runbooks zijn ingericht.
