@@ -16,25 +16,21 @@ x-hardening: &hardening
     - no-new-privileges:true
 
 services:
-  # Terraform Registry-documentatie voor de AI-agent (providers, resources).
-  # Zonder HCP-token zijn alleen de registry-tools actief; plan/apply doet infra-tf
-  # op de Terraform-VM.
-  terraform-mcp:
+  # OpenTofu Registry-documentatie voor de AI-agent (providers, resources).
+  # opentofu/opentofu-mcp-server kan alleen opzoeken; plan/apply doet infra-tf op de
+  # OpenTofu-VM. Geen authenticatie, dus nooit een poort publiceren.
+  opentofu-mcp:
     <<: *hardening
-    image: hashicorp/terraform-mcp-server:1.4.1
+    build:
+      context: ./opentofu-mcp
     environment:
-      TRANSPORT_MODE: streamable-http
-      # 0.0.0.0 geldt als "lokaal": geen TLS vereist. Geen gepubliceerde poort.
-      TRANSPORT_HOST: 0.0.0.0
-      TRANSPORT_PORT: "8080"
-      MCP_ENDPOINT: /mcp
-      ENABLE_TF_OPERATIONS: "false"
+      MCP_PORT: "8080"
     networks:
       - infra-tools
       - infra-egress
 
   # Ansible als MCP-server; gebruikt zelf ansible.mcp naar proxmox-mcp en
-  # haalt deployments op bij infra-tf (Terraform-VM).
+  # haalt deployments op bij infra-tf (OpenTofu-VM).
   ansible-mcp:
     <<: *hardening
     build:
@@ -79,6 +75,6 @@ networks:
   proxmox-tools:
     name: proxmox-tools
     external: true
-  # Uitgaand: Terraform Registry, infra-tf op de Terraform-VM en SSH naar de VM's.
+  # Uitgaand: OpenTofu Registry, infra-tf op de OpenTofu-VM en SSH naar de VM's.
   infra-egress:
     name: infra-egress

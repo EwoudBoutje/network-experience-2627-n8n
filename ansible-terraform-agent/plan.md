@@ -1,5 +1,7 @@
 # Plan: Lab-provisioning-agent met Terraform + Ansible via MCP
 
+> **Leeswijzer.** Deel 1 tot en met 4 zijn geschiedenis: ze beschrijven wat toen overwogen en gebouwd werd, met Terraform. [Deel 5](#deel-5--overstap-naar-opentofu) is de huidige toestand, met OpenTofu. Mappen en containers die in deel 1 tot 4 nog `terraform` heten, kunnen intussen hernoemd zijn.
+
 > Doel: een n8n-workflow met een AI-agent die voor een klasgroep (bv. 24 studenten) automatisch VM's op Proxmox aanmaakt (Terraform) en configureert (Ansible), met menselijke goedkeuring vóór elke impactvolle actie en automatische opruiming na het labo.
 >
 > Gekozen bouwstenen (bestaande MCP's, geen eigen MCP-servers):
@@ -623,3 +625,45 @@ Alternatief: `APPROVAL_MODE=token`, met een vast beheerderstoken.
 ### 4.5 Getest
 
 infra-tf (met echte Terraform en e-mailgoedkeuring) en de keten ansible-mcp → infra-tf → ansible.mcp → proxmox-mcp → SSH zijn in Docker getest. Zie *Wat getest is en wat niet* in de [README](README.md).
+
+---
+
+## Deel 5 — Overstap naar OpenTofu
+
+> Dit deel vervangt Terraform uit deel 4 door OpenTofu. De rest van deel 4 blijft gelden: één chat-agent, lokale state per deployment en goedkeuring met een code (4.3).
+> De installatie en de stappen voor een bestaande omgeving staan in [README.md](README.md#overstappen-van-terraform-naar-opentofu).
+
+### 5.1 Beslissingen
+
+| Keuze | Reden en gevolg |
+|---|---|
+| **`tofu` in plaats van `terraform`** als CLI op de VM | Het project stapt over op OpenTofu, de opensource-fork van Terraform. De module blijft dezelfde HCL-code met dezelfde provider `bpg/proxmox`; die komt nu uit de OpenTofu Registry. Planbestanden van Terraform zijn niet bruikbaar in OpenTofu, dus open plannen moeten opnieuw gemaakt worden. |
+| **`opentofu/opentofu-mcp-server` in plaats van `hashicorp/terraform-mcp-server`** voor documentatie | De agent zoekt nu in de registry waar `tofu` de provider ook vandaan haalt. De tools heten anders: `search-opentofu-registry`, `get-provider-details`, `get-provider-versions` en `get-resource-docs`. |
+| **Eigen image** voor opentofu-mcp, gebouwd vanaf een vaste commit | OpenTofu publiceert geen Docker-image en biedt HTTP alleen aan als Cloudflare Worker. `n8n-vm/opentofu-mcp/http.mjs` is daarom een klein eigen startpunt voor Streamable HTTP. Gevolg: bijwerken doen we zelf, door de commit in de Dockerfile te wijzigen. |
+| **infra-tf blijft** de enige die plant en uitvoert | De MCP-server van OpenTofu heeft geen tools voor plan, apply of destroy; hij zoekt alleen op. De goedkeuringscode en de grenzen in infra-tf veranderen niet. |
+| **Bestaande namen blijven**: `ansible-terraform-agent/`, `infra-tf`, `infra_tf_mcp.py`, `infra-tf-mcp.service`, `tfrunner`, `infra_tf_token`, `INFRA_TF_URL`, `MCP_TOKEN_*` | Ze zijn al ingesteld op draaiende machines en in n8n-credentials. Hernoemen levert alleen migratiewerk op. Wel hernoemd: de mappen `opentofu/` en `opentofu-vm/`, de container `opentofu-mcp` en de n8n-nodes. |
+
+Alternatieven voor opentofu-mcp die afvielen:
+
+| Alternatief | Waarom niet |
+|---|---|
+| Het publieke adres `https://mcp.opentofu.org/mcp` | Werkt zonder eigen container, maar de zoekopdrachten van de agent worden dan door OpenTofu gelogd en we hangen af van een externe dienst. Blijft bruikbaar als terugvaloptie. |
+| Het npm-pakket `@opentofu/opentofu-mcp-server` | Verouderd (0.1.5, terwijl de broncode op 1.0.1 staat) en biedt alleen stdio. n8n heeft een HTTP-adres nodig. |
+| De Worker zelf draaien met `wrangler dev` | Dat is een ontwikkelserver met veel extra afhankelijkheden, niet bedoeld om permanent te draaien. De Worker verwacht ook een koppeling met een interne Cloudflare-dienst van OpenTofu (`REGISTRY_API`). |
+
+### 5.2 Architectuur
+
+```mermaid
+flowchart LR
+  user["Gebruiker · n8n-chat"] --> agent["AI Agent (n8n)"]
+  agent -->|"MCP"| pxmcp["proxmox-mcp · n8n-VM"]
+  agent -->|"MCP"| tofudoc["opentofu-mcp · docs · n8n-VM"]
+  agent -->|"MCP"| infratf["infra-tf · OpenTofu-VM"]
+  agent -->|"MCP"| ansmcp["ansible-mcp · n8n-VM"]
+  tofudoc -->|"HTTPS"| registry["OpenTofu Registry<br/>api.opentofu.org"]
+  infratf -->|"code per e-mail"| appr["Goedkeurders"]
+  infratf -->|"OpenTofu CLI · bpg/proxmox"| pve["Proxmox"]
+  ansmcp -->|"MCP get_deployment"| infratf
+  ansmcp -->|"ansible.mcp"| pxmcp
+  ansmcp -->|"SSH"| vms["VM's"]
+```

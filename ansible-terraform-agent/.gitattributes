@@ -2,6 +2,7 @@
 # ook bij een checkout op Windows.
 *.sh        text eol=lf
 *.py        text eol=lf
+*.mjs       text eol=lf
 *.yml       text eol=lf
 *.yaml      text eol=lf
 *.j2        text eol=lf

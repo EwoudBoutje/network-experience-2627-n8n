@@ -15,7 +15,7 @@ RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin runner \
  && mkdir -p /opt/infra-agent/bin /var/lib/infra-agent/jobs /var/lib/infra-agent/logs \
  && chown -R runner:runner /var/lib/infra-agent
 
-COPY n8n-vm/ansible-mcp/server.py /opt/infra-agent/bin/server.py
+COPY --chmod=0644 n8n-vm/ansible-mcp/server.py /opt/infra-agent/bin/server.py
 
 # Container draait read-only: alles wat Ansible/ssh schrijft gaat naar /tmp (tmpfs).
 ENV ANSIBLE_CONFIG=/opt/infra-agent/ansible/ansible.cfg \

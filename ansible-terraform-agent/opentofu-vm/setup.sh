@@ -1,30 +1,36 @@
 #!/bin/bash
-# Richt de Terraform-VM in als MCP-server "infra-tf" voor de n8n-agent.
-# Uitvoeren als root, vanuit een kopie van de repository op de Terraform-VM:
+# Richt de OpenTofu-VM in als MCP-server "infra-tf" voor de n8n-agent.
+# Uitvoeren als root, vanuit een kopie van de repository op de OpenTofu-VM:
 #
-#   sudo ./ansible-terraform-agent/terraform-vm/setup.sh
+#   sudo bash ./ansible-terraform-agent/opentofu-vm/setup.sh
 #
 # Herhaalbaar: bestaande configuratie in /etc/infra-agent wordt niet overschreven.
-# Na een git pull: opnieuw uitvoeren om module en server bij te werken.
+# Na een git pull: opnieuw uitvoeren om module en server bij te werken. Dat werkt ook als
+# deze VM nog met de Terraform-versie van dit project is ingericht.
 set -euo pipefail
 
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
-MODULE_SRC="$(cd "$SRC_DIR/../terraform" && pwd)"
+MODULE_SRC="$(cd "$SRC_DIR/../opentofu" && pwd)"
 [ "$(id -u)" -eq 0 ] || { echo "Voer uit als root (sudo)." >&2; exit 1; }
 
 echo "== Pakketten"
 apt-get update -qq
 apt-get install -y -qq python3 python3-venv ca-certificates curl gnupg >/dev/null
-if ! command -v terraform >/dev/null; then
-  codename="$(. /etc/os-release && echo "$VERSION_CODENAME")"
-  curl -fsI "https://apt.releases.hashicorp.com/dists/$codename/Release" >/dev/null || codename=bookworm
-  curl -fsSL https://apt.releases.hashicorp.com/gpg | gpg --dearmor --yes -o /usr/share/keyrings/hashicorp-archive-keyring.gpg
-  echo "deb [signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $codename main" \
-    > /etc/apt/sources.list.d/hashicorp.list
+# Officiële OpenTofu-repository: https://opentofu.org/docs/intro/install/deb/
+# Een bestaand terraform-pakket blijft staan; infra-tf gebruikt het niet.
+if ! command -v tofu >/dev/null; then
+  install -d -m 0755 /etc/apt/keyrings
+  curl -fsSL https://get.opentofu.org/opentofu.gpg -o /etc/apt/keyrings/opentofu.gpg
+  curl -fsSL https://packages.opentofu.org/opentofu/tofu/gpgkey \
+    | gpg --no-tty --batch --yes --dearmor -o /etc/apt/keyrings/opentofu-repo.gpg
+  signed_by="signed-by=/etc/apt/keyrings/opentofu.gpg,/etc/apt/keyrings/opentofu-repo.gpg"
+  printf '%s [%s] https://packages.opentofu.org/opentofu/tofu/any/ any main\n' deb "$signed_by" deb-src "$signed_by" \
+    > /etc/apt/sources.list.d/opentofu.list
+  chmod a+r /etc/apt/keyrings/opentofu.gpg /etc/apt/keyrings/opentofu-repo.gpg /etc/apt/sources.list.d/opentofu.list
   apt-get update -qq
-  apt-get install -y -qq terraform >/dev/null
+  apt-get install -y -qq tofu >/dev/null
 fi
-terraform version | head -n 1
+tofu version | sed -n 1p
 
 echo "== Gebruiker tfrunner en mappen"
 id tfrunner >/dev/null 2>&1 || useradd --system --home-dir /var/lib/infra-agent --create-home --shell /usr/sbin/nologin tfrunner

@@ -1,6 +1,6 @@
-# De deployment-spec komt als één JSON-string uit n8n (via tf_deploy.py in
+# De deployment-spec komt als één JSON-string uit n8n (via infra_tf_mcp.py in
 # deployment.auto.tfvars.json). Gebruikers en SSH-keys zitten er bewust NIET in:
-# Terraform kent alleen VM's en hun hardwareprofiel.
+# OpenTofu kent alleen VM's en hun hardwareprofiel.
 #
 # Voorbeeld:
 # {

@@ -1,5 +1,5 @@
 [Unit]
-Description=infra-tf MCP-server (Terraform voor de n8n-agent)
+Description=infra-tf MCP-server (OpenTofu voor de n8n-agent)
 After=network-online.target
 Wants=network-online.target
 

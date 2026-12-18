@@ -1,15 +1,15 @@
-"""infra-tf: MCP-server op de Terraform-VM.
+"""infra-tf: MCP-server op de OpenTofu-VM.
 
 Laat de AI-agent deployments (VM-sets op Proxmox) plannen, toepassen en verwijderen met de
-lokale Terraform CLI. Impactvolle stappen vereisen een goedkeuringscode die NIET aan de agent
+lokale OpenTofu CLI (tofu). Impactvolle stappen vereisen een goedkeuringscode die NIET aan de agent
 wordt teruggegeven: ze wordt per e-mail naar de goedkeurders gestuurd (APPROVAL_MODE=email)
 of is een vast beheerderstoken (APPROVAL_MODE=token).
 
 Per deployment: /var/lib/infra-agent/deployments/<id>/ met meta.json (spec, status,
-historiek), een kopie van de Terraform-module, deployment.auto.tfvars.json en terraform.tfstate.
+historiek), een kopie van de OpenTofu-module, deployment.auto.tfvars.json en terraform.tfstate.
 
 Configuratie: omgevingsvariabelen uit /etc/infra-agent/config.env (zie config.env.example).
-Proxmox-toegang: /etc/infra-agent/proxmox.env (alleen voor het terraform-proces).
+Proxmox-toegang: /etc/infra-agent/proxmox.env (alleen voor het tofu-proces).
 """
 
 from __future__ import annotations
@@ -142,7 +142,7 @@ def state_resources(dep_id: str) -> int:
         return -1
 
 
-# -------------------------------------------------------------- terraform ---
+# --------------------------------------------------------------- opentofu ---
 def proxmox_env() -> dict:
     env = {}
     for line in (CONF / "proxmox.env").read_text(encoding="utf-8").splitlines():
@@ -156,16 +156,16 @@ def proxmox_env() -> dict:
     return env
 
 
-def terraform(args: list[str], dep_id: str, timeout: int) -> subprocess.CompletedProcess:
+def tofu(args: list[str], dep_id: str, timeout: int) -> subprocess.CompletedProcess:
     env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(ROOT), "TF_IN_AUTOMATION": "1", "TF_INPUT": "0",
-           "CHECKPOINT_DISABLE": "1", "TF_PLUGIN_CACHE_DIR": str(PLUGIN_CACHE), **proxmox_env()}
+           "TF_PLUGIN_CACHE_DIR": str(PLUGIN_CACHE), **proxmox_env()}
     try:
-        proc = subprocess.run(["terraform", *args], cwd=dep_dir(dep_id), env=env, capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(["tofu", *args], cwd=dep_dir(dep_id), env=env, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         proc = subprocess.CompletedProcess(args, 124, "", f"time-out na {timeout} s")
     try:
         logf = LOG_DIR / f"{dep_id}-{time.strftime('%Y%m%dT%H%M%S')}-{args[0]}.log"
-        logf.write_text(f"$ terraform {' '.join(args)}\n{proc.stdout}\n--- stderr ---\n{proc.stderr}", encoding="utf-8")
+        logf.write_text(f"$ tofu {' '.join(args)}\n{proc.stdout}\n--- stderr ---\n{proc.stderr}", encoding="utf-8")
         os.chmod(logf, 0o600)
     except OSError:
         pass
@@ -175,11 +175,20 @@ def terraform(args: list[str], dep_id: str, timeout: int) -> subprocess.Complete
 def tf_error(proc: subprocess.CompletedProcess) -> str:
     text = (proc.stderr or proc.stdout or "").strip()
     idx = text.find("Error:")
-    return (text[idx:] if idx >= 0 else text)[:800] or f"terraform rc={proc.returncode}"
+    return (text[idx:] if idx >= 0 else text)[:800] or f"tofu rc={proc.returncode}"
+
+
+def init_and_plan(dep_id: str, kind: str) -> subprocess.CompletedProcess:
+    """Altijd eerst init: een map die nog met Terraform gemaakt is, heeft geen provider uit de OpenTofu-registry."""
+    proc = tofu(["init", "-input=false", "-no-color"], dep_id, 600)
+    if proc.returncode != 0:
+        return proc
+    extra = ["-destroy"] if kind == "destroy" else []
+    return tofu(["plan", *extra, "-input=false", "-no-color", "-out=" + PLAN_FILES[kind]], dep_id, 900)
 
 
 def summarize_plan(dep_id: str, plan_file: str) -> dict:
-    proc = terraform(["show", "-json", "-no-color", plan_file], dep_id, 300)
+    proc = tofu(["show", "-json", "-no-color", plan_file], dep_id, 300)
     if proc.returncode != 0:
         raise ToolError("Plan kon niet gelezen worden: " + tf_error(proc))
     counts = {"create": 0, "update": 0, "delete": 0}
@@ -346,7 +355,7 @@ def build_meta(spec: dict, old: dict | None) -> dict:
             raise ToolError("Geen vrij VMID-blok meer; ruim eerst een deployment op.")
         slot = free[0]
     block = range(VMID_BASE + slot * VMIDS_PER, VMID_BASE + (slot + 1) * VMIDS_PER)
-    # Bestaande VM-sleutels behouden hun VMID, zodat Terraform ze niet vervangt.
+    # Bestaande VM-sleutels behouden hun VMID, zodat OpenTofu ze niet vervangt.
     old_vmids = {vm["key"]: vm["vmid"] for vm in (old or {}).get("vms", [])}
     taken = set()
     vms = []
@@ -397,7 +406,7 @@ def send_mail(to: list[str], subject: str, body: str) -> None:
 def request_approval(meta: dict, kind: str, plan_sha: str, summary_text: str) -> str:
     """Zet de goedkeuring klaar; geeft de tekst terug die de agent aan de gebruiker toont (zonder code)."""
     expires = now() + APPROVAL_TTL
-    pending = {"kind": kind, "plan_sha": plan_sha, "expires_at": expires.isoformat(), "attempts": 0}
+    pending = {"kind": kind, "plan_sha": plan_sha, "expires_at": expires.isoformat(), "attempts": 0, "tool": "tofu"}
     if APPROVAL_MODE == "email":
         if not APPROVERS:
             raise ToolError("Serverconfiguratie onvolledig: APPROVERS ontbreekt.")
@@ -422,6 +431,12 @@ def check_approval(meta: dict, kind: str, plan_sha: str, code: str) -> None:
     p = meta.get("pending")
     if not p or p["kind"] != kind:
         raise ToolError("Er wacht geen plan van dit type op goedkeuring. Maak eerst een nieuw plan.")
+    if p.get("tool") != "tofu":
+        # Plan van voor de overstap: tofu kan een Terraform-planbestand niet uitvoeren.
+        meta.pop("pending", None)
+        save_meta(meta, "plan vervallen", "nog met Terraform gemaakt")
+        raise ToolError("Dit plan is nog met Terraform gemaakt en kan niet met OpenTofu uitgevoerd worden; "
+                        "er is niets uitgevoerd. Maak een nieuw plan.")
     if p["plan_sha"] != plan_sha:
         raise ToolError("plan_sha komt niet overeen met het plan dat op goedkeuring wacht.")
     if datetime.fromisoformat(p["expires_at"]) < now():
@@ -446,7 +461,7 @@ def summary_text(meta: dict, plan: dict, kind: str) -> str:
     c = plan["counts"]
     lines = [f"Deployment: {meta['naam']} ({meta['deployment_id']})", f"Aanvrager:  {meta['aanvrager_email']}",
              f"Einddatum:  {meta.get('ends_at') or 'geen (blijft tot verwijderd)'}",
-             f"Terraform:  +{c['create']} ~{c['update']} -{c['delete']}"]
+             f"OpenTofu:   +{c['create']} ~{c['update']} -{c['delete']}"]
     if kind == "apply":
         for g in meta["groups"]:
             lines.append(f"Groep {g['prefix']}: {g['count']}x {g['cpu']} vCPU / {g['memory_mb']} MB / {g['disk_gb']} GB, "
@@ -482,14 +497,12 @@ def op_plan(spec: dict) -> dict:
         meta.pop("pending", None)
         save_meta(meta, "plan gestart", f"{len(meta['vms'])} VM's")
 
-        proc = terraform(["init", "-input=false", "-no-color"], dep_id, 600)
-        if proc.returncode == 0:
-            proc = terraform(["plan", "-input=false", "-no-color", "-out=" + PLAN_FILES["apply"]], dep_id, 900)
+        proc = init_and_plan(dep_id, "apply")
         if proc.returncode != 0:
             err = tf_error(proc)
             meta["last_error"] = err
             save_meta(meta, "plan mislukt", err)
-            raise ToolError("Terraform-plan mislukt:\n" + err)
+            raise ToolError("OpenTofu-plan mislukt:\n" + err)
         plan = summarize_plan(dep_id, PLAN_FILES["apply"])
         sha = hashlib.sha256((d / PLAN_FILES["apply"]).read_bytes()).hexdigest()
         text = summary_text(meta, plan, "apply")
@@ -515,7 +528,7 @@ def _run_apply(dep_id: str, kind: str) -> None:
     lock = lock_for(dep_id)
     with lock:
         meta = load_meta(dep_id)
-        proc = terraform(["apply", "-input=false", "-no-color", PLAN_FILES[kind]], dep_id, 3600)
+        proc = tofu(["apply", "-input=false", "-no-color", PLAN_FILES[kind]], dep_id, 3600)
         (dep_dir(dep_id) / PLAN_FILES[kind]).unlink(missing_ok=True)
         if proc.returncode != 0:
             err = tf_error(proc)
@@ -523,7 +536,7 @@ def _run_apply(dep_id: str, kind: str) -> None:
             save_meta(meta, f"{kind} mislukt", err)
             return
         if kind == "apply":
-            out = terraform(["output", "-json", "-no-color"], dep_id, 120)
+            out = tofu(["output", "-json", "-no-color"], dep_id, 120)
             outputs = {k: v.get("value") for k, v in json.loads(out.stdout or "{}").items()} if out.returncode == 0 else {}
             ips = {k: v.get("ipv4") for k, v in (outputs.get("vms") or {}).items()}
             for vm in meta["vms"]:
@@ -574,7 +587,7 @@ def op_plan_destroy(dep_id: str) -> dict:
             raise ToolError(f"Deployment is bezig ({meta['status']}).")
         for f in PLAN_FILES.values():
             (dep_dir(dep_id) / f).unlink(missing_ok=True)
-        proc = terraform(["plan", "-destroy", "-input=false", "-no-color", "-out=" + PLAN_FILES["destroy"]], dep_id, 900)
+        proc = init_and_plan(dep_id, "destroy")
         if proc.returncode != 0:
             raise ToolError("Destroy-plan mislukt:\n" + tf_error(proc))
         plan = summarize_plan(dep_id, PLAN_FILES["destroy"])
@@ -658,7 +671,7 @@ async def get_limits() -> dict:
 
 @mcp.tool
 async def plan_deployment(spec: dict) -> dict:
-    """Valideer een deployment-spec en maak een Terraform-plan. Er wordt NIETS aangemaakt.
+    """Valideer een deployment-spec en maak een OpenTofu-plan. Er wordt NIETS aangemaakt.
 
     spec-velden: naam, aanvrager_email, beschrijving, ends_at (ISO-datum of null),
     access_mode (per_vm = elke gebruiker een eigen VM | all = alle gebruikers op alle VM's | none),

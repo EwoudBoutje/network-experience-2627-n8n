@@ -11,14 +11,14 @@ locals {
 
 resource "proxmox_virtual_environment_pool" "deployment" {
   pool_id = local.proxmox.pool
-  comment = "Deployment ${local.spec.deployment_id} - beheerd door de Terraform/Ansible-agent"
+  comment = "Deployment ${local.spec.deployment_id} - beheerd door de OpenTofu/Ansible-agent"
 }
 
 resource "proxmox_virtual_environment_vm" "vm" {
   for_each = local.vms
 
   name        = "${local.spec.deployment_id}-${each.key}"
-  description = "Deployment ${local.spec.deployment_id}, VM ${each.key}. Beheerd door Terraform; niet manueel wijzigen."
+  description = "Deployment ${local.spec.deployment_id}, VM ${each.key}. Beheerd door OpenTofu; niet manueel wijzigen."
   node_name   = local.proxmox.node
   vm_id       = each.value.vmid
   pool_id     = proxmox_virtual_environment_pool.deployment.pool_id
