@@ -73,6 +73,8 @@ fi
 
 if ! grep -q '^ISO_STORAGE=' /etc/infra-agent/config.env; then
   echo "   -> nieuw: zet IMAGES en ISO_STORAGE in /etc/infra-agent/config.env om VM's vanaf een ISO te installeren (zie config.env.example)"
+elif ! grep -q '^BRONNEN=' /etc/infra-agent/config.env; then
+  echo "   -> nieuw: zet BRONNEN in /etc/infra-agent/config.env om ook andere versies van de officiële site te laten zoeken (zie config.env.example)"
 fi
 
 systemctl daemon-reload

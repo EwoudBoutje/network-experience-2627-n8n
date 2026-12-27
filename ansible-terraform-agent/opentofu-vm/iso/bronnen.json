@@ -1,0 +1,51 @@
+{
+  "debian": {
+    "naam": "Debian {versie} (server, zonder desktop)",
+    "installer": "debian",
+    "versies": "1[2-9]",
+    "voorbeeld": "debian-12",
+    "mappen": ["https://cdimage.debian.org/debian-cd/", "https://cdimage.debian.org/cdimage/archive/"],
+    "submap": "{versie}\\.[0-9]+\\.[0-9]+",
+    "pad": "amd64/iso-cd/",
+    "controle": "SHA256SUMS",
+    "bestand": "debian-{submap}-amd64-netinst\\.iso",
+    "max_grootte_mb": 1500,
+    "min_memory_mb": 1024,
+    "min_disk_gb": 8,
+    "desktop": false,
+    "max_minuten": 60
+  },
+  "ubuntu": {
+    "naam": "Ubuntu Server {versie} (zonder desktop)",
+    "installer": "ubuntu",
+    "versies": "2[4-9]\\.(04|10)",
+    "voorbeeld": "ubuntu-24.04",
+    "mappen": ["https://releases.ubuntu.com/"],
+    "submap": "{versie}",
+    "pad": "",
+    "controle": "SHA256SUMS",
+    "bestand": "ubuntu-{versie}(\\.[0-9]+)?-live-server-amd64\\.iso",
+    "max_grootte_mb": 6000,
+    "min_memory_mb": 2048,
+    "min_disk_gb": 10,
+    "desktop": false,
+    "max_minuten": 60
+  },
+  "linuxmint": {
+    "naam": "Linux Mint {versie} ({editie}, desktop)",
+    "installer": "mint",
+    "versies": "22(\\.[0-9])?",
+    "edities": ["cinnamon", "xfce", "mate"],
+    "voorbeeld": "linuxmint-22.3-xfce",
+    "mappen": ["https://mirrors.edge.kernel.org/linuxmint/stable/"],
+    "submap": "{versie}",
+    "pad": "",
+    "controle": "sha256sum.txt",
+    "bestand": "linuxmint-{versie}-{editie}-64bit\\.iso",
+    "max_grootte_mb": 6000,
+    "min_memory_mb": 2048,
+    "min_disk_gb": 20,
+    "desktop": true,
+    "max_minuten": 120
+  }
+}

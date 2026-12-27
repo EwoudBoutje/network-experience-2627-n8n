@@ -103,7 +103,7 @@ maak_template() {
     command -v virt-customize >/dev/null && command -v dhcpcd >/dev/null || {
       apt-get update -qq || echo "   let op: apt-get update gaf een fout (enterprise-repository zonder abonnement?); ik ga door"
       # dhcpcd-base: zonder DHCP-client heeft virt-customize op Debian 13 geen netwerk
-      apt-get install -y -qq --no-install-recommends libguestfs-tools dhcpcd-base >/dev/null
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends libguestfs-tools dhcpcd-base >/dev/null
     }
     mkdir -p "${img%/*}"
     wget -q --show-progress -O "$img.deel" https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2

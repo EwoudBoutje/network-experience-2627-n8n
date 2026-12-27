@@ -11,3 +11,9 @@ exports/
 Thumbs.db
 .vscode/
 .idea/
+
+AGENTS.md
+MEMORY.md
+examen.md
+
+__pycache__/

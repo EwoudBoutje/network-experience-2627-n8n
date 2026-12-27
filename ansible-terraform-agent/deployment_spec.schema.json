@@ -56,7 +56,7 @@
         "properties": {
           "prefix": { "type": "string", "pattern": "^[a-z][a-z0-9]{0,11}$" },
           "count": { "type": "integer", "minimum": 1, "maximum": 50 },
-          "image": { "type": "string", "description": "Besturingssysteem uit get_limits.images; installeert zichzelf vanaf een ISO" },
+          "image": { "type": "string", "description": "Besturingssysteem uit get_limits.images, of familie-versie[-editie] uit get_limits.downloadbaar (bv. ubuntu-24.04); installeert zichzelf vanaf een ISO" },
           "template_vmid": { "type": "integer", "description": "Alternatief voor image: kloon van een template uit get_limits.templates" },
           "cpu": { "type": "integer", "minimum": 1 },
           "memory_mb": { "type": "integer", "minimum": 512 },

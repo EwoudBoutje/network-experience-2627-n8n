@@ -66,6 +66,11 @@ _catalog = infra_iso.load_catalog(ISO_DIR / "images.json") if ISO_STORAGE else {
 if set(_list("IMAGES")) - set(_catalog) and ISO_STORAGE:
     raise SystemExit(f"IMAGES bevat namen die niet in images.json staan: {sorted(set(_list('IMAGES')) - set(_catalog))}")
 IMAGES = {k: _catalog[k] for k in _list("IMAGES")} if ISO_STORAGE else {}
+# Families waarvan infra-tf zelf een versie opzoekt op de officiële site (iso/bronnen.json).
+_bronnen = infra_iso.load_bronnen(ISO_DIR / "bronnen.json") if ISO_STORAGE and _list("BRONNEN") else {}
+if set(_list("BRONNEN")) - set(_bronnen) and _bronnen:
+    raise SystemExit(f"BRONNEN bevat namen die niet in bronnen.json staan: {sorted(set(_list('BRONNEN')) - set(_bronnen))}")
+BRONNEN = {k: _bronnen[k] for k in _list("BRONNEN")} if _bronnen else {}
 TEMPLATES = {int(k): v for k, v in (p.split("=", 1) for p in E.get("TEMPLATES", "").split(";") if "=" in p)}
 BRIDGE = E.get("BRIDGE", "vmbr1")
 # Bestaande pool waarin alle VM's komen; het Proxmox-token heeft alleen daarbinnen rechten.
@@ -222,14 +227,41 @@ def admin_key() -> str:
     return (CONF / "admin_ssh_public_key").read_text(encoding="utf-8").strip()
 
 
-def iso_volid(image: str) -> str:
-    return f"{ISO_STORAGE}:iso/{infra_iso.iso_name(image, IMAGES[image], ISO_DIR, admin_key())}"
+def iso_volid(key: str, image: dict) -> str:
+    return f"{ISO_STORAGE}:iso/{infra_iso.iso_name(key, image, ISO_DIR, admin_key())}"
 
 
-def os_naam(x: dict) -> str:
+def beeld(key: str, meta: dict | None = None) -> dict | None:
+    """Gegevens van een image: uit de catalogus, of zoals ze bij het plan op de officiële site gevonden zijn."""
+    return IMAGES.get(key) or ((meta or {}).get("images") or {}).get(key)
+
+
+def toegestaan(key: str) -> bool:
+    try:
+        return key in IMAGES or infra_iso.normaliseer(key, BRONNEN) == key
+    except IsoError:
+        return False
+
+
+def kies_image(naam: str, oud: dict, gevonden: dict) -> tuple[str, dict]:
+    """Zet de keuze van de agent om naar een image. Gooit IsoError met uitleg voor de agent."""
+    if naam in IMAGES:
+        return naam, IMAGES[naam]
+    key = infra_iso.normaliseer(naam, BRONNEN)
+    if key is None:
+        keuzes = ", ".join([*IMAGES, *(b["voorbeeld"] for b in BRONNEN.values())]) or "geen"
+        raise IsoError(f"image '{naam}' kan niet (wel bijvoorbeeld: {keuzes}). Een ander besturingssysteem kan alleen de beheerder toevoegen.")
+    if key in IMAGES:
+        return key, IMAGES[key]
+    # Een bestaande deployment houdt de versie die al goedgekeurd is.
+    gevonden[key] = oud.get(key) or infra_iso.vind_image(key, BRONNEN)
+    return key, gevonden[key]
+
+
+def os_naam(x: dict, meta: dict | None = None) -> str:
     """Besturingssysteem van een groep of VM, zoals de gebruiker het ziet."""
     if x.get("image"):
-        return IMAGES.get(x["image"], {}).get("naam", x["image"])
+        return (beeld(x["image"], meta) or {}).get("naam", x["image"])
     return f"template {x.get('template_vmid')}"
 
 
@@ -316,6 +348,7 @@ def build_meta(spec: dict, old: dict | None) -> dict:
     if mode == "per_vm" and len(groups) != 1:
         errors.append("access_mode per_vm vereist exact één groep (één VM per gebruiker).")
     clean_groups, prefixes = [], set()
+    oude_images, gevonden = (old or {}).get("images") or {}, {}
     for g in groups:
         if not isinstance(g, dict):
             errors.append("Elke groep moet een object zijn.")
@@ -325,7 +358,7 @@ def build_meta(spec: dict, old: dict | None) -> dict:
                  and isinstance(v, str) and v.strip().isdigit() else v) for k, v in g.items()}
         prefix = str(g.get("prefix", ""))
         count = len(clean_users) if mode == "per_vm" else g.get("count")
-        image, tpl = g.get("image") or None, g.get("template_vmid") or None
+        image, tpl, info = g.get("image") or None, g.get("template_vmid") or None, None
         if not PREFIX_RE.fullmatch(prefix) or prefix in prefixes:
             errors.append(f"Groep '{prefix}': prefix moet uniek zijn, ^[a-z][a-z0-9]{{0,11}}$.")
         prefixes.add(prefix)
@@ -335,8 +368,11 @@ def build_meta(spec: dict, old: dict | None) -> dict:
         if (image is None) == (tpl is None):
             errors.append(f"Groep '{prefix}': kies image ({', '.join(IMAGES) or 'geen beschikbaar'}) "
                           f"of template_vmid ({', '.join(map(str, TEMPLATES)) or 'geen beschikbaar'}), niet allebei.")
-        elif image and image not in IMAGES:
-            errors.append(f"Groep '{prefix}': image '{image}' niet toegestaan ({', '.join(IMAGES) or 'geen beschikbaar'}).")
+        elif image:
+            try:
+                image, info = kies_image(str(image).strip().lower(), oude_images, gevonden)
+            except IsoError as e:
+                errors.append(f"Groep '{prefix}': {e}")
         elif tpl and tpl not in TEMPLATES:
             errors.append(f"Groep '{prefix}': template {tpl} niet toegestaan ({', '.join(map(str, TEMPLATES)) or 'geen beschikbaar'}).")
         for field in ("cpu", "memory_mb", "disk_gb"):
@@ -344,9 +380,9 @@ def build_meta(spec: dict, old: dict | None) -> dict:
             v = g.get(field)
             if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
                 errors.append(f"Groep '{prefix}': {field} moet tussen {lo} en {hi} liggen.")
-            elif image in IMAGES and v < IMAGES[image].get(f"min_{field}", 0):
-                errors.append(f"Groep '{prefix}': {IMAGES[image]['naam']} heeft minstens {IMAGES[image][f'min_{field}']} nodig voor {field}"
-                              + (f", maar de limiet is {hi}." if IMAGES[image][f"min_{field}"] > hi else "."))
+            elif info and v < info.get(f"min_{field}", 0):
+                errors.append(f"Groep '{prefix}': {info['naam']} heeft minstens {info[f'min_{field}']} nodig voor {field}"
+                              + (f", maar de limiet is {hi}." if info[f"min_{field}"] > hi else "."))
         roles = g.get("roles") or []
         if not isinstance(roles, list) or len(set(roles)) != len(roles) or any(r not in ROLES for r in roles):
             errors.append(f"Groep '{prefix}': rollen moeten uniek zijn en uit {sorted(ROLES)} komen.")
@@ -398,6 +434,7 @@ def build_meta(spec: dict, old: dict | None) -> dict:
     bestaan_al = bool(old) and state_resources(dep_id) != 0
     taken = set()
     vms = []
+    beelden = {**gevonden, **IMAGES}
     for g in clean_groups:
         for i in range(1, g["count"] + 1):
             key = f"{g['prefix']}{i:02d}"
@@ -408,13 +445,14 @@ def build_meta(spec: dict, old: dict | None) -> dict:
                   "disk_gb": g["disk_gb"], "roles": g["roles"], "role_vars": g["role_vars"], "users": []}
             if bestaan_al and oud and (g["image"] or oud.get("image")) and \
                     (g["image"], g["template_vmid"]) != (oud.get("image"), oud.get("template_vmid")):
-                raise ToolError(f"VM {key} bestaat al met {os_naam(oud)}; een ander besturingssysteem kan niet op een bestaande VM. "
+                raise ToolError(f"VM {key} bestaat al met {os_naam(oud, old)}; een ander besturingssysteem kan niet op een bestaande VM. "
                                 "Maak een nieuwe VM (andere prefix of deployment) en verwijder de oude.")
             if g["image"]:
-                vm["desktop"] = bool(IMAGES[g["image"]].get("desktop"))
+                info = beelden[g["image"]]
+                vm["desktop"] = bool(info.get("desktop"))
                 # Een geïnstalleerde VM houdt haar ISO, ook als de antwoorden of de catalogus intussen wijzigen.
                 vm["installed"] = bestaan_al and bool(oud.get("installed"))
-                vm["iso"] = oud["iso"] if vm["installed"] else iso_volid(g["image"])
+                vm["iso"] = oud["iso"] if vm["installed"] else iso_volid(g["image"], info)
                 if bestaan_al and "disk_format" in oud:
                     vm["disk_format"] = oud["disk_format"]
             if oud.get("ipv4"):
@@ -436,7 +474,7 @@ def build_meta(spec: dict, old: dict | None) -> dict:
         "beschrijving": str(spec.get("beschrijving", ""))[:2000], "ends_at": ends_at,
         "access_mode": mode, "users_sudo": sudo, "users": clean_users,
         "proxmox": {"node": node, "storage": storage, "bridge": BRIDGE, "vlan": VLAN, "pool": POOL},
-        "groups": clean_groups, "vms": vms, "vmid_slot": slot,
+        "groups": clean_groups, "vms": vms, "vmid_slot": slot, "images": gevonden,
         "toelichting": str(spec.get("toelichting", ""))[:1000],
     })
     meta.setdefault("status", "new")
@@ -519,7 +557,7 @@ def summary_text(meta: dict, plan: dict, kind: str) -> str:
     if kind == "apply":
         for g in meta["groups"]:
             lines.append(f"Groep {g['prefix']}: {g['count']}x {g['cpu']} vCPU / {g['memory_mb']} MB / {g['disk_gb']} GB, "
-                         f"{os_naam(g)}, rollen: {', '.join(g['roles']) or '-'}")
+                         f"{os_naam(g, meta)}, rollen: {', '.join(g['roles']) or '-'}")
         lines.append(f"Proxmox:    node {meta['proxmox']['node']}, storage {meta['proxmox']['storage']}, pool {meta['proxmox']['pool']}")
         lines.append(f"Toegang:    {meta['access_mode']} ({len(meta['users'])} gebruiker(s), sudo: {'ja' if meta['users_sudo'] else 'nee'})")
     if c["update"] or c["delete"]:
@@ -544,10 +582,12 @@ def iso_uitleg(meta: dict) -> str:
         vm.setdefault("disk_format", formaat)
     regels = []
     for naam in sorted({vm["image"] for vm in vms}):
-        img = IMAGES[naam]
+        img = beeld(naam, meta)
         iso = next(vm["iso"] for vm in vms if vm["image"] == naam)
+        # Een ISO die infra-tf zelf opzocht: adres en SHA256 horen bij wat de goedkeurder goedkeurt.
+        herkomst = f" van {img['bron']} (SHA256 {img['sha256']})" if img.get("bron") else ""
         regels.append(f"{img['naam']}: " + ("de ISO staat al klaar" if iso in aanwezig else
-                      f"de ISO ({img['grootte_mb'] / 1000:.1f} GB) wordt eerst gedownload")
+                      f"de ISO ({img['grootte_mb'] / 1000:.1f} GB) wordt eerst gedownload{herkomst}")
                       + f", daarna installeert de VM zichzelf (maximaal {img['max_minuten']} minuten)")
     return "Installatie: " + "; ".join(regels)
 
@@ -648,9 +688,9 @@ def _apply(meta: dict) -> None:
     if isos:
         px = infra_iso.Proxmox(proxmox_env())
         for volid, image in isos.items():
-            if image not in IMAGES:
+            if not toegestaan(image) or not beeld(image, meta):
                 raise ToolError(f"Image '{image}' is intussen niet meer toegestaan. Maak een nieuw plan.")
-            infra_iso.ensure_iso(px, meta["proxmox"]["node"], volid, image, IMAGES[image], ISO_DIR, admin_key(),
+            infra_iso.ensure_iso(px, meta["proxmox"]["node"], volid, image, beeld(image, meta), ISO_DIR, admin_key(),
                                  ROOT / "iso-werk", lambda tekst: _fase(meta, tekst))
     _fase(meta, "VM's aanmaken")
     _tofu_apply(meta, "apply")
@@ -672,7 +712,7 @@ def _klaar(meta: dict) -> None:
 
 def volg_installatie(meta: dict) -> None:
     """Wacht op de achtergrond tot de VM's zichzelf geïnstalleerd hebben. Loopt door na een herstart van infra-tf."""
-    minuten = max(IMAGES.get(vm["image"], {}).get("max_minuten", 120) for vm in te_installeren(meta))
+    minuten = max((beeld(vm["image"], meta) or {}).get("max_minuten", 120) for vm in te_installeren(meta))
     meta.update(status="applying", installing=True, last_error=None,
                 install_deadline=(now() + timedelta(minutes=minuten)).isoformat())
     save_meta(meta, "installatie gestart", f"{len(te_installeren(meta))} VM's, maximaal {minuten} minuten")
@@ -842,7 +882,11 @@ async def _call(fn, *args):
 async def get_limits() -> dict:
     """Toegestane keuzes en grenzen voor een deployment. Roep dit aan vóór je een spec opstelt."""
     images = {k: {v: img[v] for v in ("naam", "min_memory_mb", "min_disk_gb", "desktop")} for k, img in IMAGES.items()}
-    return {"nodes": ALLOWED_NODES, "storages": ALLOWED_STORAGES, "images": images, "templates": TEMPLATES,
+    # Andere versies van deze families zoekt infra-tf zelf op de officiële site.
+    downloadbaar = {k: {"voorbeeld": b["voorbeeld"], **({"edities": b["edities"]} if b.get("edities") else {}),
+                        **{v: b.get(v) for v in ("min_memory_mb", "min_disk_gb", "desktop")}} for k, b in BRONNEN.items()}
+    return {"nodes": ALLOWED_NODES, "storages": ALLOWED_STORAGES, "images": images, "downloadbaar": downloadbaar,
+            "templates": TEMPLATES,
             "rollen": ROLES, "limieten": LIMITS, "netwerk": {"bridge": BRIDGE, "vlan": VLAN}, "pool": POOL,
             "goedkeuring": APPROVAL_MODE}
 
@@ -855,7 +899,8 @@ async def plan_deployment(spec: dict) -> dict:
     access_mode (per_vm = elke gebruiker een eigen VM | all = alle gebruikers op alle VM's | none),
     users_sudo (bool), users [{name, ssh_public_key}], proxmox {node, storage},
     groups [{prefix, count, image, cpu, memory_mb, disk_gb, roles, role_vars}], toelichting.
-    image = besturingssysteem uit get_limits.images; het wordt automatisch vanaf een ISO geïnstalleerd.
+    image = besturingssysteem uit get_limits.images, of familie-versie[-editie] uit get_limits.downloadbaar
+    (bv. ubuntu-24.04): infra-tf zoekt die ISO zelf op de officiële site. Het wordt automatisch vanaf een ISO geïnstalleerd.
     In plaats van image kan template_vmid (uit get_limits.templates) om een bestaand template te klonen.
     Optioneel deployment_id om een bestaande deployment te wijzigen (zelfde aanvrager).
     Na een geslaagd plan wordt een goedkeuringscode naar de goedkeurders gestuurd; jij krijgt die code niet.

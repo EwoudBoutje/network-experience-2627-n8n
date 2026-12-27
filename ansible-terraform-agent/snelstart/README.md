@@ -7,7 +7,7 @@ Met twee scripts zet je de hele OpenTofu- en Ansible-agent op vanaf een lege Pro
 | `proxmox.sh` | Proxmox-node, als root | Template 9000 (voor de test-VM), pool, ISO-opslag, tokens met minimale rechten, en een VM `infra-test` (2 vCPU, 4 GB, 40 GB) |
 | `vm.sh` | VM `infra-test` | Docker, n8n, proxmox-mcp, opentofu-mcp, ansible-mcp, infra-tf; importeert de workflow met credentials |
 
-> Dit is een **testopstelling**. Het Proxmox-token staat hier op dezelfde VM als n8n, n8n loopt via HTTP, en goedkeuren gebeurt met een vast token in plaats van een code per e-mail. Gebruik voor de echte omgeving de [gewone installatie](../README.md#installatie).
+> Dit is een **testopstelling**. Het Proxmox-token staat hier op dezelfde VM als n8n, n8n loopt via HTTP, en goedkeuren gebeurt met een vast token in plaats van een code per e-mail (zie [Goedkeuren per e-mail](#goedkeuren-per-e-mail-in-plaats-van-met-het-token)). Gebruik voor de echte omgeving de [gewone installatie](../README.md#installatie).
 
 ## Nodig
 
@@ -63,6 +63,43 @@ Open `http://<VM>:5678`, maak een account en open de workflow **Infra Agent (Ope
 3. *"Status van demo-een?"* Herhaal tot de configuratie `ok` is en open dan het IP-adres van de VM in je browser.
 4. *"Verwijder demo-een."* Geef opnieuw het token.
 5. *"Maak een Linux Mint-VM met 4 GB geheugen voor demo-mint, voor jan@school.example."* Na het token downloadt het systeem de ISO (3,1 GB) en installeert de VM zichzelf. Kijk mee op de console in Proxmox.
+
+## Goedkeuren per e-mail in plaats van met het token
+
+`vm.sh` zet de goedkeuring op een vast token (`APPROVAL_MODE=token`). Dat token geldt voor elk plan en wie het kent, kan alles goedkeuren. Voor echt gebruik zet je de goedkeuring per e-mail aan. Na elk plan krijgen de goedkeurders dan een mail met de samenvatting en een eigen code. Die code is 24 uur geldig en geldt alleen voor dat ene plan.
+
+Je hebt een SMTP-server nodig: die van de school, of een gewone mailbox. Bij Gmail maak je eerst een app-wachtwoord aan. Dat kan alleen als tweestapsverificatie aanstaat.
+
+Pas op de VM `/etc/infra-agent/config.env` aan met `sudo nano /etc/infra-agent/config.env`:
+
+```
+APPROVAL_MODE=email
+APPROVERS=beheerder@school.example
+APPROVAL_TOKEN=
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_STARTTLS=true
+SMTP_USER=<mailadres>
+SMTP_PASSWORD=<app-wachtwoord>
+SMTP_FROM=<mailadres>
+```
+
+- `APPROVERS` mag meerdere adressen bevatten, gescheiden door komma's.
+- Bij Gmail moet `SMTP_FROM` hetzelfde adres zijn als `SMTP_USER`.
+
+Herstart daarna infra-tf:
+
+```bash
+sudo systemctl restart infra-tf-mcp
+```
+
+Vraag in de chat een nieuw plan aan. Een plan dat nog op het token wachtte, kun je niet meer goedkeuren. De agent hoort nu te melden dat er een code gemaild is.
+
+Zie je `Goedkeuringsmail kon niet verstuurd worden`? Kijk dan de `SMTP_`-waarden na en controleer of de VM poort 587 naar buiten mag openen. Meer staat in `sudo journalctl -u infra-tf-mcp -n 50`.
+
+`vm.sh` opnieuw uitvoeren zet de goedkeuring niet terug op het token.
+
+De node **Aanvrager verwittigen** in n8n stuurt de dagelijkse mail over verlopen deployments. Die gebruikt een eigen SMTP-credential in n8n, los van `config.env`.
 
 ## Opnieuw uitvoeren
 

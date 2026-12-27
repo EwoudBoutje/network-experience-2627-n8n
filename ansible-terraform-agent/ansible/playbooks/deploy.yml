@@ -107,7 +107,7 @@
       ansible.builtin.wait_for_connection:
         timeout: 600
 
-    - name: Nakijken of de VM cloud-init gebruikt (template) of niet (ISO)
+    - name: Nakijken of de VM cloud-init heeft (templates en Ubuntu)
       ansible.builtin.stat:
         path: /usr/bin/cloud-init
       register: cloud_init_bestand
@@ -120,18 +120,23 @@
       # rc 2 = klaar met waarschuwingen (recoverable)
       failed_when: cloud_init.rc not in [0, 2]
 
-    # Een ISO geeft elke VM dezelfde hostnaam; cloud-init zette de juiste al.
+    # Een ISO geeft elke VM dezelfde hostnaam. Bij een template zette cloud-init de juiste al; dan verandert hier niets.
+    - name: Cloud-init laten afblijven van de hostnaam
+      ansible.builtin.copy:
+        dest: /etc/cloud/cloud.cfg.d/99-infra-hostnaam.cfg
+        content: "preserve_hostname: true\n"
+        mode: "0644"
+      when: cloud_init_bestand.stat.exists
+
     - name: Hostnaam instellen
       ansible.builtin.hostname:
         name: "{{ inventory_hostname }}"
-      when: not cloud_init_bestand.stat.exists
 
     - name: Hostnaam in /etc/hosts zetten
       ansible.builtin.lineinfile:
         path: /etc/hosts
         regexp: '^127\.0\.1\.1\s'
         line: "127.0.1.1\t{{ inventory_hostname }}"
-      when: not cloud_init_bestand.stat.exists
 
     - name: Facts verzamelen
       ansible.builtin.setup:

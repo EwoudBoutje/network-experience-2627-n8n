@@ -137,10 +137,20 @@ flowchart LR
 | `debian-13` | Debian 13, server zonder desktop | 1 GB RAM, 8 GB schijf | 0,8 GB |
 | `linuxmint-22.3` | Linux Mint 22.3 Cinnamon, desktop | 2 GB RAM (liefst 4), 20 GB schijf | 3,1 GB |
 
+**Andere versies zoekt infra-tf zelf op de officiële site.** Vraag je een versie die niet in de tabel staat, dan geeft de agent een naam zoals hieronder. infra-tf zoekt bij het plan het juiste bestand en de SHA256 in het officiële controlebestand van die site.
+
+| Familie | Voorbeelden | Officiële site | Minimum |
+|---|---|---|---|
+| Debian, server | `debian-12`, `debian-13` | cdimage.debian.org | 1 GB RAM, 8 GB schijf |
+| Ubuntu Server | `ubuntu-24.04`, `ubuntu-26.04` | releases.ubuntu.com | 2 GB RAM, 10 GB schijf |
+| Linux Mint, desktop | `linuxmint-22.3-xfce`, `linuxmint-22-mate` (cinnamon, xfce, mate) | mirrors.edge.kernel.org/linuxmint | 2 GB RAM, 20 GB schijf |
+
 - Downloaden en aanpassen gebeurt **één keer** per systeem. Daarna gebruikt elke nieuwe VM dezelfde ISO.
-- De agent kan alleen kiezen uit deze lijst (`opentofu-vm/iso/images.json`), nooit een eigen adres. Een ISO met een verkeerde controlesom wordt geweigerd.
+- De agent geeft alleen een naam, nooit een adres. Adressen komen uit `opentofu-vm/iso/images.json` (vaste versies) en `opentofu-vm/iso/bronnen.json` (families), die alleen de beheerder aanpast. Een ISO met een verkeerde controlesom wordt geweigerd.
+- De samenvatting van het plan toont het adres en de SHA256 van een ISO die nog gedownload moet worden. Wie de code geeft, keurt dus precies dat bestand goed. Een nieuwe versie op de site geeft pas bij een nieuw plan een andere ISO; een bestaande deployment houdt de versie die al goedgekeurd is.
+- Een systeem zonder bron (Windows, Arch, Rocky …) weigert de agent: alleen de beheerder kan dat toevoegen. Rocky, Alma en Fedora zitten er bewust niet in, want de Ansible-rollen werken alleen met `apt`.
 - Op de ISO staat alleen de publieke SSH-sleutel van Ansible, geen wachtwoord.
-- Infra-tf wacht tot de guest agent van de nieuwe VM antwoordt: hoogstens 1 uur bij Debian en 2 uur bij Mint. Stopt de installatie, dan wordt de status `apply_failed`.
+- Infra-tf wacht tot de guest agent van de nieuwe VM antwoordt: hoogstens 1 uur bij Debian en Ubuntu, en 2 uur bij Mint. Stopt de installatie, dan wordt de status `apply_failed`.
 - **Desktop:** SSH werkt alleen met een sleutel. Voor het aanmeldscherm maakt Ansible een wachtwoord op de VM zelf. Elke gebruiker vindt het zijne in `~/WACHTWOORD.txt`; het komt niet in de chat.
 - Klonen van een template kan nog steeds en duurt maar enkele minuten. Zet het dan in `TEMPLATES`.
 
@@ -174,7 +184,7 @@ ansible-terraform-agent/
     ├── setup.sh                  # installatie (OpenTofu, venv, systemd)
     ├── infra_tf_mcp.py           # MCP-server infra-tf
     ├── infra_iso.py              # ISO downloaden, aanpassen en op Proxmox zetten
-    ├── iso/                      # images.json (keuzelijst) en antwoorden voor de installers
+    ├── iso/                      # images.json (vaste versies), bronnen.json (families) en antwoorden voor de installers
     ├── infra-tf-mcp.service      # systemd-unit
     ├── config.env.example        # tokens, keuzes, grenzen, goedkeuring, SMTP
     └── proxmox.env.example       # Proxmox-API-token
@@ -437,7 +447,9 @@ Voorbeelden van vragen:
 **Goedkeuring** (`APPROVAL_MODE` in `config.env`):
 
 - `email` (standaard): na elk plan krijgen de `APPROVERS` een mail met de samenvatting en een eenmalige code van 8 tekens. De code is 24 uur geldig, hoort bij exact dat plan, en wordt na 5 foute pogingen ingetrokken.
-- `token`: een vast beheerderstoken (`APPROVAL_TOKEN`) dat de gebruiker in de chat geeft. Eenvoudiger, maar minder streng.
+- `token`: een vast beheerderstoken (`APPROVAL_TOKEN`) dat de gebruiker in de chat geeft. Eenvoudiger, maar minder streng. De snelstart gebruikt dit.
+
+Een gewone mailbox werkt ook als SMTP-server, bijvoorbeeld Gmail met een app-wachtwoord. Hoe je een snelstart-installatie van token naar e-mail omzet, staat in [Goedkeuren per e-mail](snelstart/README.md#goedkeuren-per-e-mail-in-plaats-van-met-het-token).
 
 **Einddatum**: elke ochtend om 8 uur mailt de workflow de aanvrager van elke verlopen deployment met de vraag ze via de agent te laten verwijderen. Verwijderen gebeurt nooit automatisch.
 
@@ -448,13 +460,14 @@ Voorbeelden van vragen:
 3. Voeg de rol toe aan `ROLES_JSON` in `config.env` op de OpenTofu-VM.
 4. Herstart `infra-tf-mcp`. ansible-mcp leest `catalog.yml` bij elke run, dus die hoeft niet herstart te worden.
 
-**Een besturingssysteem toevoegen** (Debian en systemen met de installer van Linux Mint):
+**Een besturingssysteem toevoegen.** Een nieuwe versie van Debian, Ubuntu Server of Mint is niet nodig: die zoekt infra-tf zelf (zie `BRONNEN` in `config.env`). Een vaste versie toevoegen, zodat ze in de keuzelijst staat:
 
 1. Voeg een blok toe aan `opentofu-vm/iso/images.json`, met het https-adres en de SHA256 van de officiële site.
 2. Voer `setup.sh` opnieuw uit en zet de naam in `IMAGES` in `config.env`. Herstart `infra-tf-mcp`.
-3. Laat het oude blok staan zolang er VM's mee bestaan; anders kun je die niet meer wijzigen.
 
-Andere installers (Ubuntu Server, Windows) hebben eigen antwoordbestanden nodig en zitten er nog niet in.
+Een familie uit `bronnen.json` uitschakelen: haal ze uit `BRONNEN` en herstart `infra-tf-mcp`. Een plan dat nog op goedkeuring wacht, wordt dan bij `apply` geweigerd.
+
+Een nieuwe familie heeft een eigen antwoordbestand in `iso/` en een installer in `INSTALLERS` van `infra_iso.py` nodig. Voor Rocky, Alma of Fedora moeten ook de Ansible-rollen `dnf` leren.
 
 ## Testen
 
@@ -648,14 +661,18 @@ Met de [snelstart](snelstart/README.md), Proxmox in een container en alleen de m
 
 **VM's vanaf een ISO**, op dezelfde Proxmox en met het beperkte token
 
-- Een ISO met een verkeerde controlesom wordt geweigerd. De aangepaste ISO start vanzelf op en de Debian-installer begint zonder vragen. Voor deze test is de kleine netboot-installer van Debian gebruikt.
+- Een ISO met een verkeerde controlesom wordt geweigerd.
+- **Debian 13, van begin tot einde** (27 december 2026, via de tools van infra-tf en ansible-mcp, zonder taalmodel): ISO downloaden en controleren, aanpassen, naar Proxmox kopiëren, installatie zonder vragen in ongeveer 5 minuten, opstarten van de schijf, Ansible `ok`, hostnaam juist, aanmelden met de SSH-sleutel van de gebruiker, snapshot `baseline`. Een tweede plan gebruikt dezelfde ISO zonder nieuwe download.
+- **Ubuntu Server 26.04, van begin tot einde** (27 december 2026, via de tools, zonder taalmodel): infra-tf vond het bestand en de SHA256 zelf op releases.ubuntu.com. Daarna: download, aanpassen, kopiëren, installatie zonder vragen in ongeveer 10 minuten, Ansible `ok`, aanmelden met de SSH-sleutel van de gebruiker, geen sudo, snapshot `baseline`. De hostnaam blijft juist na een herstart van de VM.
+- Opzoeken op de officiële site werkt voor Debian, Ubuntu en Mint. Een systeem zonder bron, een te oude versie, een onbekende editie en te weinig geheugen worden geweigerd met een duidelijke melding.
 - Het token kan ISO's plaatsen op `infra-iso` en krijgt op de gewone opslag een 403.
 - Aanmaken en verwijderen werkt. Een installatie die stopt, geeft `apply_failed` met een duidelijke melding.
 - Een bestaande VM die van een template komt, verandert niet door de nieuwe versie.
 
 **Nog niet getest**
 
-- **Een volledige installatie vanaf een ISO**, van Debian en van Linux Mint, en de configuratie door Ansible daarna. Voor Mint zijn de antwoorden gecontroleerd met de broncode van de installer op de ISO.
+- **Linux Mint vanaf een ISO**, en het wachtwoord voor de desktop op een echte VM. De antwoorden voor Mint zijn alleen gecontroleerd met de broncode van de installer op de ISO.
+- Een herstart van infra-tf tijdens een installatie.
 - **Een echt taalmodel:** of het de tools in de juiste volgorde gebruikt.
 - **Proxmox VE 8**, een cluster met meerdere nodes, en andere storages dan `dir`.
 - **Een echte mailserver** en de rol `docker`.

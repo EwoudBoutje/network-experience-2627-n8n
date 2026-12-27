@@ -1,0 +1,42 @@
+#cloud-config
+# Antwoorden voor de installer van Ubuntu Server (autoinstall). Ingevuld en op de ISO gezet door infra_iso.py.
+autoinstall:
+  version: 1
+  interactive-sections: []
+  locale: en_US.UTF-8
+  keyboard:
+    layout: be
+  timezone: Europe/Brussels
+  # Geen nieuwe versie van de installer ophalen: dan blijft de installatie gelijk aan wat getest is.
+  refresh-installer:
+    update: false
+  storage:
+    layout:
+      name: direct
+  ssh:
+    install-server: true
+    allow-pw: false
+  # De guest agent zit niet in de installer: pas als hij antwoordt, is de VM klaar.
+  packages:
+    - qemu-guest-agent
+    - python3
+  updates: security
+  # Wordt bij de eerste start uitgevoerd door cloud-init. Beheerder voor Ansible: geen wachtwoord, alleen de SSH-sleutel.
+  user-data:
+    hostname: infra-vm
+    users:
+      - name: "@@ADMIN@@"
+        shell: /bin/bash
+        lock_passwd: true
+        sudo: "ALL=(ALL) NOPASSWD:ALL"
+        ssh_authorized_keys:
+          - "@@SLEUTEL@@"
+  # Meldingen zijn te lezen op de seriële console (qm terminal <vmid>).
+  # Opdrachten tussen enkele quotes: anders leest YAML 'tekst: tekst' als sleutel en waarde.
+  late-commands:
+    - 'echo "infra-installatie: klaar" > /dev/ttyS0 || true'
+  # De VM uitzetten maakt de fout meteen zichtbaar voor infra-tf.
+  error-commands:
+    - 'echo "infra-installatie: MISLUKT, zie /var/log/installer" > /dev/ttyS0 || true'
+    - poweroff
+  shutdown: reboot

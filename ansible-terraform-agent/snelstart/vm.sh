@@ -89,6 +89,7 @@ zet ALLOWED_STORAGES "$STORAGE" "$CONF/config.env"
 zet TEMPLATES "${TEMPLATE_ID:+'$TEMPLATE_ID=Debian 13 genericcloud met qemu-guest-agent'}" "$CONF/config.env"
 zet ISO_STORAGE "${ISO_STORAGE:-}" "$CONF/config.env"
 grep -q '^IMAGES=' "$CONF/config.env" || zet IMAGES "debian-13,linuxmint-22.3" "$CONF/config.env"
+grep -q '^BRONNEN=' "$CONF/config.env" || zet BRONNEN "debian,ubuntu,linuxmint" "$CONF/config.env"
 zet POOL "$POOL" "$CONF/config.env"
 zet BRIDGE "$BRIDGE" "$CONF/config.env"
 zet VLAN "$VLAN" "$CONF/config.env"
@@ -122,7 +123,8 @@ docker compose --progress quiet -f "$AGENT/n8n-vm/compose.yaml" up -d --build
 
 echo "== 5/6 n8n"
 n8n() { docker compose --progress quiet -f "$HIER/compose.yaml" "$@"; }
-[ -s "$HIER/.env" ] || (umask 077; echo "N8N_ENCRYPTION_KEY=$(openssl rand -hex 32)" > "$HIER/.env")
+# Ook in een bestaande .env (bv. met alleen N8N_URL) moet de sleutel staan.
+grep '^N8N_ENCRYPTION_KEY=.' "$HIER/.env" >/dev/null 2>&1 || (umask 077; echo "N8N_ENCRYPTION_KEY=$(openssl rand -hex 32)" >> "$HIER/.env")
 sed -i '/^VM_IP=/d' "$HIER/.env"
 echo "VM_IP=$VM_IP" >> "$HIER/.env"
 n8n up -d
@@ -192,6 +194,10 @@ probeer "ansible-mcp -> proxmox-mcp" ping_mcp
 
 echo
 echo "n8n:                http://$VM_IP:5678   (maak bij het eerste bezoek een account)"
-echo "Goedkeuringstoken:  $(sed -n 's/^APPROVAL_TOKEN=//p' "$CONF/config.env")   (vraagt de agent in de chat)"
+if grep -q '^APPROVAL_MODE=email' "$CONF/config.env"; then
+  echo "Goedkeuring:        per e-mail naar $(sed -n 's/^APPROVERS=//p' "$CONF/config.env")"
+else
+  echo "Goedkeuringstoken:  $(sed -n 's/^APPROVAL_TOKEN=//p' "$CONF/config.env")   (vraagt de agent in de chat)"
+fi
 [ -n "${LLM_KEY:-}" ] || echo "Taalmodel:          kies in de node 'Chat Model' een credential en een model"
 [ "$FOUT" = 0 ] || stop "niet alles werkt; zie de regels met FOUT hierboven."

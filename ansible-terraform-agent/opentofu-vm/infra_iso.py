@@ -1,6 +1,8 @@
 """Maakt ISO's waarmee een VM zichzelf installeert, en zet ze op Proxmox.
 
-Alleen besturingssystemen uit iso/images.json zijn mogelijk: elk met een vast adres en een vaste SHA256.
+Mogelijk zijn de besturingssystemen uit iso/images.json (vast adres en vaste SHA256) en versies van een familie
+uit iso/bronnen.json. Voor die laatste zoekt vind_image bij het plan het bestand en de SHA256 op de officiële site.
+De agent geeft alleen een naam zoals ubuntu-24.04; adressen komen altijd uit de bestanden van de beheerder.
 Per besturingssysteem: de officiële ISO downloaden en controleren, de antwoorden voor de installer
 toevoegen (xorriso), uploaden naar ISO_STORAGE. Dat gebeurt één keer; daarna wordt dezelfde ISO hergebruikt.
 
@@ -12,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import re
 import shutil
 import ssl
@@ -28,7 +31,7 @@ BLOK = 1024 * 1024
 log = logging.getLogger("infra-iso")
 _bouwslot = threading.Lock()
 
-# Opstartregels per installer: bestand met antwoorden, kernel, initrd en parameters.
+# Opstartregels per installer: bestand met antwoorden (en waar het op de ISO komt), kernel, initrd en parameters.
 INSTALLERS = {
     "debian": {
         "antwoorden": "debian.cfg", "kernel": "/install.amd/vmlinuz", "initrd": "/install.amd/initrd.gz",
@@ -39,11 +42,20 @@ INSTALLERS = {
         "parameters": "boot=casper automatic-ubiquity noprompt file=/cdrom/preseed.cfg debian-installer/locale=en_US.UTF-8 "
                       "keyboard-configuration/layoutcode=be username=mint hostname=mint quiet splash --",
     },
+    "ubuntu": {
+        "antwoorden": "ubuntu.yaml", "op_iso": "/nocloud/user-data", "extra": {"/nocloud/meta-data": ""},
+        "kernel": "/casper/vmlinuz", "initrd": "/casper/initrd", "isolinux": False,
+        "parameters": "autoinstall ds=nocloud;s=/cdrom/nocloud/ ---",
+    },
 }
 
 
 class IsoError(Exception):
     """Fout die als leesbare melding naar de agent mag."""
+
+
+class _Afgebroken(IsoError):
+    """Proxmox verbrak de verbinding tijdens het versturen: geen rechten, geen ruimte of een netwerkfout."""
 
 
 def load_catalog(path: Path) -> dict:
@@ -58,6 +70,24 @@ def load_catalog(path: Path) -> dict:
         if not image.get("urls") or any(not u.startswith("https://") for u in image["urls"]):
             raise ValueError(f"images.json: {key} heeft minstens één https-adres nodig")
     return catalog
+
+
+def load_bronnen(path: Path) -> dict:
+    bronnen = json.loads(path.read_text(encoding="utf-8"))
+    for naam, bron in bronnen.items():
+        if not re.fullmatch(r"[a-z]{2,20}", naam):
+            raise ValueError(f"bronnen.json: ongeldige naam '{naam}'")
+        ontbreekt = {"naam", "installer", "versies", "voorbeeld", "mappen", "submap", "pad", "controle", "bestand",
+                     "max_grootte_mb", "max_minuten"} - set(bron)
+        if ontbreekt:
+            raise ValueError(f"bronnen.json: {naam} mist {sorted(ontbreekt)}")
+        if bron["installer"] not in INSTALLERS:
+            raise ValueError(f"bronnen.json: {naam} heeft een onbekende installer")
+        if not bron["mappen"] or any(not (m.startswith("https://") and m.endswith("/")) for m in bron["mappen"]):
+            raise ValueError(f"bronnen.json: {naam}: elke map begint met https:// en eindigt op /")
+        for veld in ("versies", "submap", "bestand"):
+            re.compile(bron[veld])
+    return bronnen
 
 
 def _sleutel(admin_key: str) -> str:
@@ -79,15 +109,16 @@ def iso_files(image: dict, recipes: Path, admin_key: str) -> dict[str, str]:
             tekst = tekst.replace(k, v)
         return tekst
 
-    regel = f"{inst['kernel']} {inst['parameters']}"
-    return {
-        "/preseed.cfg": vul(inst["antwoorden"]),
-        "/infra/na-installatie.sh": vul("na-installatie.sh"),
-        # BIOS (isolinux) en UEFI (grub): meteen starten, zonder menu.
-        "/isolinux/isolinux.cfg": f"default auto\nprompt 0\nlabel auto\n  kernel {inst['kernel']}\n"
-                                  f"  append initrd={inst['initrd']} {inst['parameters']}\n",
-        "/boot/grub/grub.cfg": f"set timeout=0\nmenuentry 'auto' {{\n  linux {regel}\n  initrd {inst['initrd']}\n}}\n",
-    }
+    # In grub scheidt ';' twee opdrachten.
+    regel = f"{inst['kernel']} " + inst["parameters"].replace(";", "\\;")
+    files = {inst.get("op_iso", "/preseed.cfg"): vul(inst["antwoorden"]), "/infra/na-installatie.sh": vul("na-installatie.sh"),
+             **inst.get("extra", {})}
+    # BIOS (isolinux, of grub als de ISO geen isolinux heeft) en UEFI (grub): meteen starten, zonder menu.
+    if inst.get("isolinux", True):
+        files["/isolinux/isolinux.cfg"] = (f"default auto\nprompt 0\nlabel auto\n  kernel {inst['kernel']}\n"
+                                           f"  append initrd={inst['initrd']} {inst['parameters']}\n")
+    files["/boot/grub/grub.cfg"] = f"set timeout=0\nmenuentry 'auto' {{\n  linux {regel}\n  initrd {inst['initrd']}\n}}\n"
+    return files
 
 
 def iso_name(key: str, image: dict, recipes: Path, admin_key: str) -> str:
@@ -96,6 +127,113 @@ def iso_name(key: str, image: dict, recipes: Path, admin_key: str) -> str:
     for pad, tekst in sorted(iso_files(image, recipes, admin_key).items()):
         h.update(f"\0{pad}\0{tekst}".encode())
     return f"infra-{key}-{h.hexdigest()[:10]}.iso"
+
+
+# --------------------------------------------------- officiële bronnen ---
+class _AlleenHttps(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.startswith("https://"):
+            raise IsoError(f"{req.full_url} verwijst door naar een adres zonder https; geweigerd.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_internet = urllib.request.build_opener(_AlleenHttps)
+
+
+def _open(url: str, timeout: int, method: str = "GET"):
+    return _internet.open(urllib.request.Request(url, method=method, headers={"User-Agent": "infra-agent"}), timeout=timeout)
+
+
+def _tekst(url: str, max_bytes: int = 2_000_000) -> str:
+    try:
+        with _open(url, 30) as r:
+            data = r.read(max_bytes + 1)
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise IsoError(f"{url} is niet bereikbaar ({getattr(e, 'reason', e)}).") from None
+    if len(data) > max_bytes:
+        raise IsoError(f"{url} is groter dan verwacht.")
+    return data.decode("utf-8", "replace")
+
+
+def _versie(tekst: str) -> tuple[int, ...]:
+    """Eerste versienummer in een naam: 'ubuntu-24.04.5-live' -> (24, 4, 5)."""
+    m = re.search(r"\d+(?:\.\d+)*", tekst)
+    return tuple(int(x) for x in m.group().split(".")) if m else ()
+
+
+def _vul_in(patroon: str, waarden: dict[str, str]) -> re.Pattern:
+    for k, v in waarden.items():
+        patroon = patroon.replace("{" + k + "}", re.escape(v))
+    return re.compile(patroon)
+
+
+def normaliseer(key: str, bronnen: dict) -> str | None:
+    """Naam van een image uit een bron, zoals 'debian-12' of 'linuxmint-22.3-xfce'. None als er geen bron voor is."""
+    m = re.fullmatch(r"([a-z]+)-([0-9]+(?:\.[0-9]+)*)(?:-([a-z]+))?", key)
+    if not m or m[1] not in bronnen:
+        return None
+    familie, versie, editie = m[1], m[2], m[3]
+    bron = bronnen[familie]
+    if not re.fullmatch(bron["versies"], versie):
+        raise IsoError(f"{familie} {versie} kan niet automatisch geïnstalleerd worden. Kies een andere versie, bv. {bron['voorbeeld']}.")
+    edities = bron.get("edities") or []
+    if editie and editie not in edities:
+        raise IsoError(f"{familie} heeft geen editie '{editie}'" + (f"; kies uit {', '.join(edities)}." if edities else "."))
+    # De standaardeditie hoort niet in de naam: zo geven 'linuxmint-22.3' en 'linuxmint-22.3-cinnamon' dezelfde ISO.
+    return f"{familie}-{versie}" + (f"-{editie}" if editie and editie != edities[0] else "")
+
+
+_gevonden: dict[str, tuple[float, dict]] = {}
+
+
+def vind_image(key: str, bronnen: dict) -> dict:
+    """Zoekt op de officiële site welk ISO-bestand bij `key` hoort, met de SHA256 uit het officiële controlebestand."""
+    if key in _gevonden and _gevonden[key][0] > time.time():
+        return _gevonden[key][1]
+    familie, versie = key.split("-")[:2]
+    bron = bronnen[familie]
+    editie = key.split("-")[2] if key.count("-") == 2 else (bron.get("edities") or [""])[0]
+    waarden = {"versie": versie, "editie": editie}
+    naam = bron["naam"].replace("{versie}", versie).replace("{editie}", editie)
+
+    submap, kandidaten, fouten = _vul_in(bron["submap"], waarden), [], []
+    for i, map_ in enumerate(bron["mappen"]):
+        try:
+            lijst = _tekst(map_)
+        except IsoError as e:
+            fouten.append(str(e))
+            continue
+        for sub in set(re.findall(r'href="([^"/?#]+)/"', lijst)):
+            if submap.fullmatch(sub):
+                kandidaten.append((_versie(sub), -i, map_, sub))
+    if not kandidaten:
+        raise IsoError(" ".join(fouten) if fouten else f"{naam} staat niet op de officiële site ({bron['mappen'][0]}). Bestaat deze versie al?")
+    _, _, map_, sub = max(kandidaten)
+    basis = f"{map_}{sub}/{bron['pad']}"
+
+    patroon, gevonden = _vul_in(bron["bestand"], {**waarden, "submap": sub}), []
+    for regel in _tekst(basis + bron["controle"]).splitlines():
+        m = re.fullmatch(r"([0-9a-fA-F]{64}) [ *]?(\S+)", regel.strip())
+        if m and patroon.fullmatch(m[2]):
+            gevonden.append((_versie(m[2]), m[2], m[1].lower()))
+    if not gevonden:
+        raise IsoError(f"Geen ISO van {naam} gevonden in {basis}{bron['controle']}.")
+    _, bestand, sha = max(gevonden)
+    url = basis + bestand
+    try:
+        with _open(url, 30, "HEAD") as r:
+            lengte = int(r.headers.get("Content-Length") or 0)
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise IsoError(f"{url} is niet bereikbaar ({getattr(e, 'reason', e)}).") from None
+    if lengte > bron["max_grootte_mb"] * 1_000_000:
+        raise IsoError(f"{url} is groter dan {bron['max_grootte_mb']} MB; geweigerd.")
+    image = {"naam": naam, "installer": bron["installer"], "urls": [url], "sha256": sha,
+             "grootte_mb": math.ceil(lengte / 1_000_000) if lengte else bron["max_grootte_mb"],
+             "min_memory_mb": bron.get("min_memory_mb", 1024), "min_disk_gb": bron.get("min_disk_gb", 8),
+             "desktop": bool(bron.get("desktop")), "max_minuten": bron["max_minuten"], "bron": url}
+    _gevonden[key] = (time.time() + 3600, image)
+    log.info("%s gevonden: %s (sha256 %s)", key, url, sha)
+    return image
 
 
 # ---------------------------------------------------------------- Proxmox ---
@@ -139,8 +277,8 @@ class Proxmox:
         except urllib.error.HTTPError as e:
             raise IsoError(f"Proxmox weigert {method} {pad.split('?')[0]}: {e.code} {str(e.reason)[:200]}") from None
         except (urllib.error.URLError, OSError, ValueError) as e:
-            if isinstance(getattr(e, "reason", e), (BrokenPipeError, ConnectionResetError)) and method == "POST":
-                raise IsoError("Proxmox brak het kopiëren van de ISO af. Controleer de rechten op ISO_STORAGE en de vrije ruimte op de node.") from None
+            if isinstance(getattr(e, "reason", e), (BrokenPipeError, ConnectionError, TimeoutError)) and method == "POST":
+                raise _Afgebroken("Proxmox brak het kopiëren van de ISO af. Controleer de rechten op ISO_STORAGE en de vrije ruimte op de node.") from None
             raise IsoError(f"Proxmox niet bereikbaar ({method} {pad.split('?')[0]}): {getattr(e, 'reason', e)}") from None
 
     def isos(self, node: str, storage: str) -> set[str]:
@@ -148,8 +286,17 @@ class Proxmox:
 
     def upload(self, node: str, storage: str, bestand: Path, naam: str, sha256: str) -> None:
         form = _Upload({"content": "iso", "checksum-algorithm": "sha256", "checksum": sha256}, bestand, naam)
-        upid = self.call("POST", f"/nodes/{node}/storage/{storage}/upload", body=form, timeout=1800,
-                         headers={"Content-Type": f"multipart/form-data; boundary={form.grens}", "Content-Length": str(form.lengte)})
+        # Een netwerkfout mag niet de hele download kosten: drie pogingen.
+        for poging in range(1, 4):
+            try:
+                upid = self.call("POST", f"/nodes/{node}/storage/{storage}/upload", body=form, timeout=1800,
+                                 headers={"Content-Type": f"multipart/form-data; boundary={form.grens}", "Content-Length": str(form.lengte)})
+                break
+            except _Afgebroken:
+                if poging == 3:
+                    raise
+                log.warning("kopiëren van %s afgebroken (poging %d), opnieuw over 15 s", naam, poging)
+                time.sleep(15)
         einde = time.time() + 1800
         while time.time() < einde:
             taak = self.call("GET", f"/nodes/{node}/tasks/{urllib.parse.quote(str(upid), safe='')}/status") or {}
@@ -202,7 +349,7 @@ def _download(image: dict, doel: Path, melden) -> None:
         host = urllib.parse.urlsplit(url).hostname
         try:
             h, klaar, laatst = hashlib.sha256(), 0, -10
-            with urllib.request.urlopen(url, timeout=60) as r, doel.open("wb") as f:
+            with _open(url, 60) as r, doel.open("wb") as f:
                 totaal = int(r.headers.get("Content-Length") or 0)
                 if totaal > image["grootte_mb"] * 1_200_000:
                     raise IsoError("onverwacht groot bestand")

@@ -113,9 +113,11 @@ Je hebt geen template nodig. Na een goedkeuring downloadt de OpenTofu-VM zelf de
 | `debian-13` | Debian 13, server | 1 GB RAM, 8 GB schijf | 0,8 GB |
 | `linuxmint-22.3` | Linux Mint 22.3, desktop | 2 GB RAM (liefst 4), 20 GB schijf | 3,1 GB |
 
-Beslis welke je toelaat; je vult ze in stap 7 in. De agent kan niets anders installeren. Alle ISO's komen op een eigen opslag, `infra-iso`, zodat het token niet aan de bestaande ISO's van de server kan.
+Daarnaast kan infra-tf zelf andere versies opzoeken op de officiële site, per familie: `debian` (bv. `debian-12`), `ubuntu` (Ubuntu Server, bv. `ubuntu-24.04`, 2 GB RAM) en `linuxmint` (ook `xfce` en `mate`). De samenvatting van het plan toont dan het adres en de SHA256 van de ISO, zodat de goedkeurder ziet welk bestand binnenkomt.
 
-**Controle:** de OpenTofu-VM heeft minstens 7 GB vrij (`df -h /var/lib`), en vanuit het VLAN werkt `curl -I https://deb.debian.org`.
+Beslis welke je toelaat; je vult ze in stap 7 in (`IMAGES` en `BRONNEN`). De agent kan niets anders installeren. Wil je alleen vaste, door jou gekozen versies, laat `BRONNEN` dan leeg. Alle ISO's komen op een eigen opslag, `infra-iso`, zodat het token niet aan de bestaande ISO's van de server kan.
+
+**Controle:** de OpenTofu-VM heeft minstens 10 GB vrij (`df -h /var/lib`; Ubuntu Server is 3 tot 4 GB en wordt tijdelijk twee keer bewaard). Vanuit het VLAN werken `curl -I https://deb.debian.org` en, als je `BRONNEN` gebruikt, `curl -I https://releases.ubuntu.com` en `curl -I https://mirrors.edge.kernel.org`.
 
 ## Stap 6. Minimale rechten geven en bewijzen
 
@@ -173,6 +175,7 @@ POOL=infra-agent
 BRIDGE=vmbr1
 VLAN=120
 IMAGES=debian-13,linuxmint-22.3
+BRONNEN=debian,ubuntu,linuxmint
 ISO_STORAGE=infra-iso
 TEMPLATES=
 
